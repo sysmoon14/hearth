@@ -214,32 +214,145 @@ async def test_on_by_hand_heats_to_full_then_hearth_carries_on(hass: HomeAssista
     assert hass.states.get(TANK).attributes["status"] == "Hot · 55°"
 
 
-async def test_off_by_hand_stays_off_until_handed_back(hass: HomeAssistant, house, calls, freezer) -> None:
+async def test_off_by_hand_stays_off_until_the_next_ready_by(hass: HomeAssistant, house, calls, freezer) -> None:
     _at(freezer, "2026-11-16T01:00:00+00:00")
     hass.states.async_set(PROBE, "38.0", {"device_class": "temperature"})
     entry = await _setup(hass, calls, hot_water_sensor=PROBE)
     assert hass.states.get(HW).state == "on"  # Hearth is heating it
 
-    hass.states.async_set(HW, "off")  # somebody turns it off
+    # Somebody turns it off while the switch is online: that's by hand.
+    hass.states.async_set(HW, "off")
     await hass.async_block_till_done()
     await _pass(hass, freezer, times=10)
     assert hass.states.get(HW).state == "off"  # even below "too cold to wait"
     tank = hass.states.get(TANK)
     assert tank.state == "off"
-    assert tank.attributes["status"] == "Off by hand since 01:00"
+    assert tank.attributes["status"] == "Off by hand until 06:30"
+    assert tank.attributes["off_by_hand_since"] is not None
+    assert tank.attributes["off_by_hand_until"] == "2026-11-16T06:30:00+00:00"
+    # It's going to miss 06:30, so that's said straight away, not after a day.
+    assert tank.attributes["problem"] == (
+        "The hot water was turned off by hand, so it won't be hot by 06:30. "
+        "Hearth heats it again from 06:30, or press Let Hearth decide to heat it now")
+
+    # Still off just before 06:30, then Hearth takes it back.
+    _at(freezer, "2026-11-16T06:29:00+00:00")
+    hass.states.async_set(PROBE, "37.0", {"device_class": "temperature"})  # still reporting
+    await _pass(hass, freezer)
+    assert hass.states.get(HW).state == "off"
+    _at(freezer, "2026-11-16T06:30:00+00:00")
+    await _pass(hass, freezer)
+    assert hass.states.get(HW).state == "on"
+    st = entry.runtime_data.hot_water.state
+    assert st.held_since is None and st.held_until is None
+    tank = hass.states.get(TANK)
+    assert tank.attributes["off_by_hand_until"] is None
     assert tank.attributes["problem"] is None
 
-    # A day on, it's a problem worth seeing.
-    await _pass(hass, freezer, seconds=3600, times=24)
-    assert hass.states.get(HW).state == "off"
-    assert hass.states.get(TANK).attributes["problem"] == (
-        "The hot water has been off by hand since Mon 01:00: hand it back to Hearth to heat the tank again")
 
+async def test_handed_back_before_the_ready_by(hass: HomeAssistant, house, calls, freezer) -> None:
+    _at(freezer, "2026-11-16T01:00:00+00:00")
+    hass.states.async_set(PROBE, "38.0", {"device_class": "temperature"})
+    entry = await _setup(hass, calls, hot_water_sensor=PROBE)
+    hass.states.async_set(HW, "off")
+    await hass.async_block_till_done()
+    await _pass(hass, freezer, times=3)
+    assert hass.states.get(HW).state == "off"
     await hass.services.async_call("hearth", "resume_hot_water", {}, blocking=True)
     await hass.async_block_till_done()
     await _pass(hass, freezer)
     assert hass.states.get(HW).state == "on"
     assert entry.runtime_data.hot_water.state.held_since is None
+
+
+async def test_off_by_hand_by_time_warns_straight_away(hass: HomeAssistant, house, calls, freezer) -> None:
+    _at(freezer, "2026-11-16T12:00:00+00:00")  # in the window before 18:00
+    entry = await _setup(hass, calls)
+    assert hass.states.get(HW).state == "on"
+    hass.states.async_set(HW, "off")
+    await hass.async_block_till_done()
+    await _pass(hass, freezer)
+    tank = hass.states.get(TANK)
+    assert tank.attributes["status"] == "Off by hand until 18:00"
+    assert tank.attributes["problem"].startswith("The hot water was turned off by hand, so it won't be hot by 18:00")
+
+    # At 18:00 Hearth has it back, and waits for the next window.
+    _at(freezer, "2026-11-16T18:00:00+00:00")
+    await _pass(hass, freezer)
+    assert entry.runtime_data.hot_water.state.held_since is None
+    tank = hass.states.get(TANK)
+    assert tank.state == "idle"
+    assert tank.attributes["status"] == "Next heats from 00:30, for 06:30"
+    assert tank.attributes["problem"] is None
+
+
+async def test_the_nest_restarting_isnt_off_by_hand(hass: HomeAssistant, house, calls, freezer) -> None:
+    """1 Dec: the Nest restarted while Hearth was heating, came back off, and
+    Hearth took it as off by hand for a day."""
+    _at(freezer, "2026-11-16T01:00:00+00:00")
+    entry = await _setup(hass, calls)
+    assert hass.states.get(HW).state == "on"
+    st = entry.runtime_data.hot_water.state
+
+    hass.states.async_set(HW, "unavailable")
+    await hass.async_block_till_done()
+    await _pass(hass, freezer, seconds=3)
+    assert hass.states.get(TANK).state == "off"
+    hass.states.async_set(HW, "off")  # back, as the device woke up
+    await hass.async_block_till_done()
+    await _pass(hass, freezer)
+    assert st.held_since is None and st.held_until is None
+    # Hearth still wants heat, so it turns the switch back on.
+    assert hass.states.get(HW).state == "on"
+    tank = hass.states.get(TANK)
+    assert tank.state == "heating"
+    assert tank.attributes["off_by_hand_since"] is None
+    assert tank.attributes["problem"] is None
+
+    # A change in the minute after it's back isn't taken as a hand either...
+    hass.states.async_set(HW, "off")
+    await hass.async_block_till_done()
+    await _pass(hass, freezer)
+    assert st.held_since is None
+    assert hass.states.get(HW).state == "on"
+
+    # ...but once it's been back a while, turning it off is by hand.
+    await _pass(hass, freezer, seconds=60, times=2)
+    hass.states.async_set(HW, "off")
+    await hass.async_block_till_done()
+    await _pass(hass, freezer)
+    assert st.held_since is not None
+    assert hass.states.get(HW).state == "off"
+    assert hass.states.get(TANK).attributes["status"] == "Off by hand until 06:30"
+
+
+async def test_unknown_to_off_isnt_off_by_hand(hass: HomeAssistant, house, calls, freezer) -> None:
+    _at(freezer, "2026-11-16T01:00:00+00:00")
+    entry = await _setup(hass, calls)
+    assert hass.states.get(HW).state == "on"
+    hass.states.async_set(HW, "unknown")
+    await hass.async_block_till_done()
+    hass.states.async_set(HW, "off")
+    await hass.async_block_till_done()
+    await _pass(hass, freezer)
+    assert entry.runtime_data.hot_water.state.held_since is None
+    assert hass.states.get(HW).state == "on"
+
+
+async def test_came_back_on_while_off_by_hand_is_turned_off(hass: HomeAssistant, house, calls, freezer) -> None:
+    _at(freezer, "2026-11-16T01:00:00+00:00")
+    entry = await _setup(hass, calls)
+    hass.states.async_set(HW, "off")  # by hand
+    await hass.async_block_till_done()
+    await _pass(hass, freezer)
+    hass.states.async_set(HW, "unavailable")
+    await hass.async_block_till_done()
+    hass.states.async_set(HW, "on")  # came back on: not a hand handing it back
+    await hass.async_block_till_done()
+    await _pass(hass, freezer)
+    st = entry.runtime_data.hot_water.state
+    assert st.held_since is not None and not st.by_hand
+    assert hass.states.get(HW).state == "off"
 
 
 async def test_stop_keeps_it_off_and_turning_it_on_hands_back(hass: HomeAssistant, house, calls, freezer) -> None:

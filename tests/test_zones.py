@@ -118,6 +118,32 @@ async def test_turning_the_valve_by_hand(hass: HomeAssistant, house, calls, free
     assert hass.states.get(ROOM).attributes["temperature"] == 22
 
 
+async def test_a_valve_coming_back_isnt_turned_by_hand(hass: HomeAssistant, house, calls, freezer) -> None:
+    freezer.move_to(dt_util.as_utc(dt_util.parse_datetime("2026-11-13T07:30:00+00:00")))
+    await _setup(hass, calls, [OFFICE])
+    freezer.tick(timedelta(seconds=30))
+    target = hass.states.get(ROOM).attributes["temperature"]
+    state = hass.states.get(OFFICE_TRV)
+    hass.states.async_set(OFFICE_TRV, "unavailable", {})
+    await hass.async_block_till_done()
+    # Back with whatever the valve woke up with, in two reports.
+    hass.states.async_set(OFFICE_TRV, "heat", {**state.attributes, "temperature": 5})
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(seconds=20))
+    hass.states.async_set(OFFICE_TRV, "heat", {**state.attributes, "temperature": 7})
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(seconds=5))
+    async_fire_time_changed(hass)  # Hearth's look after the reports
+    await hass.async_block_till_done()
+    assert hass.states.get(ROOM).attributes["temperature"] == target
+
+    # Back a while: turning it now is by hand again.
+    freezer.tick(timedelta(seconds=90))
+    hass.states.async_set(OFFICE_TRV, "heat", {**state.attributes, "temperature": 22})
+    await hass.async_block_till_done()
+    assert hass.states.get(ROOM).attributes["temperature"] == 22
+
+
 async def test_modes_boost_and_house(hass: HomeAssistant, house, calls, freezer) -> None:
     freezer.move_to(dt_util.as_utc(dt_util.parse_datetime("2026-11-13T12:00:00+00:00")))
     await _setup(hass, calls, [OFFICE])
@@ -447,6 +473,20 @@ async def test_a_room_whose_valves_shut_stops_asking(hass: HomeAssistant, house,
 def _stat_preset(hass: HomeAssistant, preset: str) -> None:
     stat = hass.states.get(KITCHEN)
     hass.states.async_set(KITCHEN, stat.state, {**stat.attributes, "preset_mode": preset})
+
+
+async def test_a_stat_coming_back_in_standby_isnt_turned_off(hass: HomeAssistant, house, calls, freezer) -> None:
+    freezer.move_to(dt_util.as_utc(dt_util.parse_datetime("2026-11-13T12:00:00+00:00")))
+    await _setup(hass, calls, [KITCHEN_ZONE])
+    room = "climate.kitchen_2"
+    _stat_preset(hass, "home")
+    await _tick(hass, freezer, minutes=3)  # past anything Hearth sent at start
+    stat = hass.states.get(KITCHEN)
+    hass.states.async_set(KITCHEN, "unavailable", {})
+    await hass.async_block_till_done()
+    hass.states.async_set(KITCHEN, stat.state, {**stat.attributes, "preset_mode": "standby"})
+    await hass.async_block_till_done()
+    assert hass.states.get(room).attributes["mode"] == "schedule"
 
 
 async def test_underfloor_turned_off_and_on_at_the_stat(hass: HomeAssistant, house, calls, freezer) -> None:
