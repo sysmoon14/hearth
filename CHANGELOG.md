@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.0b13
+
+**The Nest restarting isn't "off by hand"**
+- When the Nest restarted, the Call for hot water switch went unavailable and came back off. Hearth took that as somebody turning the hot water off, and left it off for a day. Now Hearth decides "by hand" as the switch changes: coming back from unavailable or unknown, a change Hearth asked for, and anything in the minute after the switch is back never count. If the switch comes back off while Hearth wants heat, Hearth turns it back on (and back off, if it comes back on while it should be off).
+- Valves and underfloor stats get the same rule. A valve coming back with a different setpoint, or a stat coming back in standby, is no longer taken as somebody turning it.
+
+**Off by hand ends at the next ready-by time**
+- Hot water turned off by hand (the switch, or the Turn off / Keep off buttons) now stays off until the next "ready by" time, and then Hearth takes it back. Let Hearth decide still hands it back sooner. The status says "Off by hand until 18:00", and the entity has a new `off_by_hand_until` attribute. With no "ready by" times it stays off until handed back, as before.
+- If staying off means the tank won't be hot by then, `problem` says so straight away, not after a day: "The hot water was turned off by hand, so it won't be hot by 18:00. Hearth heats it again from 18:00, or press Let Hearth decide to heat it now".
+
 ## 1.0.0b12
 
 **A hot water card**

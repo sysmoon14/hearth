@@ -228,6 +228,8 @@ class Hearth:
         for zone in self.zones.values():
             if entity_id in zone.watched_entities():
                 zone.handle_state_change(entity_id, event.data["old_state"], event.data["new_state"])
+        if self.hot_water and entity_id == self.hot_water.switch:
+            self.hot_water.handle_state_change(event.data["old_state"], event.data["new_state"])
         self._schedule_evaluate()
 
     @callback

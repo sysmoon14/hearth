@@ -54,6 +54,7 @@ from .const import (
     EXTERNAL_REFRESH_SECONDS,
     READING_SETTLE_SECONDS,
     READING_STEP,
+    RECONNECT_GRACE_SECONDS,
     SENSOR_GONE_SECONDS,
     SENSOR_STALE_HOURS,
     HOUSE_AWAY,
@@ -222,6 +223,8 @@ class Zone:
         # since when the sensor has said something slightly different.
         self._reading: float | None = None
         self._moved_since: float | None = None
+        # When each watched device last came back from unavailable.
+        self._back_at: dict[str, float] = {}
 
     # --- settings -----------------------------------------------------
     def _setting(self, key: str) -> float:
@@ -550,6 +553,18 @@ class Zone:
     def handle_state_change(self, entity_id: str, old: State | None, new: State | None) -> None:
         """Hook: a watched entity changed."""
 
+    def _reconnecting(self, entity_id: str, old: State, new: State) -> bool:
+        """Whether a change is a device coming back from unavailable (or
+        still settling just after), rather than somebody's hand: what it
+        says then is what it woke up with."""
+        if new.state in BAD_STATES:
+            return True
+        if old.state in BAD_STATES:
+            self._back_at[entity_id] = monotonic.monotonic()
+            return True
+        back = self._back_at.get(entity_id)
+        return back is not None and monotonic.monotonic() - back < RECONNECT_GRACE_SECONDS
+
     def attributes(self, now: datetime) -> dict[str, Any]:
         upcoming = self.next_scheduled(now)
         return {
@@ -805,9 +820,11 @@ class RadiatorZone(Zone):
     def handle_state_change(self, entity_id: str, old: State | None, new: State | None) -> None:
         if entity_id not in self.trvs or new is None or old is None:
             return
+        if self._reconnecting(entity_id, old, new):
+            return
         if new.context.id == self.context.id or new.context.parent_id == self.context.id:
             return
-        if new.state == "off" and old.state not in ("off", *BAD_STATES):
+        if new.state == "off" and old.state != "off":
             # Hearth never turns a valve off, so someone did, at the valve or
             # in its app. The room follows, the way a stat's standby does,
             # once every valve in it is off.
@@ -940,6 +957,8 @@ class UnderfloorZone(Zone):
         room follows, so Hearth never shows a room on its schedule while its
         floor is off. Hearth's own changes are still settling, so skip those."""
         if entity_id != self.stat or old is None or new is None:
+            return
+        if self._reconnecting(entity_id, old, new):
             return
         was = old.attributes.get("preset_mode") == "standby"
         now_standby = new.attributes.get("preset_mode") == "standby"

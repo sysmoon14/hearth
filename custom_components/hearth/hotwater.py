@@ -25,10 +25,17 @@ By hand: the switch turned on by somebody else (or hearth.boost_hot_water)
 runs whatever the radiators are doing, until the tank is full (or, with no
 tank sensor, for the "heat it for up to" minutes, or a boost's own minutes),
 and then Hearth carries on. The switch turned off by somebody else (or
-hearth.stop_hot_water) stays off: Hearth doesn't heat the tank again until
-it's handed back (hearth.resume_hot_water, or the switch turned on by hand),
-and says so after a day. Hot water somebody turned on by hand is left
+hearth.stop_hot_water) stays off until the next "ready by" time, when Hearth
+takes it back, or until it's handed back sooner (hearth.resume_hot_water, or
+the switch turned on by hand). If that means a "ready by" time is missed,
+it's a problem straight away. Hot water somebody turned on by hand is left
 alone.
+
+What counts as by hand is decided as the switch changes, not by comparing
+it with what Hearth expects: a switch coming back from unavailable (the Nest
+restarting), a change Hearth asked for, and anything in the minute after
+the switch is back are never by hand. When the switch isn't what Hearth
+wants and nobody's hand did it, Hearth puts it back.
 """
 
 from __future__ import annotations
@@ -39,6 +46,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import State
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -51,10 +59,12 @@ from .const import (
     CONF_HW_TARGET,
     HOUSE_HOLIDAY,
     HW_CLEAR_MINUTES,
+    HW_ECHO_SECONDS,
     HW_HELD_WARN_HOURS,
     HW_REST_MINUTES,
     HW_SENSOR_STALE_MINUTES,
     HW_WINDOW_HOURS,
+    RECONNECT_GRACE_SECONDS,
 )
 
 if TYPE_CHECKING:
@@ -121,8 +131,10 @@ class TankState:
     # is full, or until boost_until if that comes first.
     by_hand: bool = False
     boost_until: datetime | None = None
-    # Off by hand since then: Hearth leaves the tank alone until handed back.
+    # Off by hand since then: Hearth leaves the tank alone until held_until
+    # (the next "ready by" time), or until handed back if there isn't one.
     held_since: datetime | None = None
+    held_until: datetime | None = None
     # With a sensor: on its way up to the target, rather than waiting to
     # fall below the reheat temperature.
     reheating: bool = False
@@ -140,6 +152,7 @@ class TankState:
             "by_hand": self.by_hand,
             "boost_until": self.boost_until.isoformat() if self.boost_until else None,
             "held_since": self.held_since.isoformat() if self.held_since else None,
+            "held_until": self.held_until.isoformat() if self.held_until else None,
         }
 
     @classmethod
@@ -155,7 +168,7 @@ class TankState:
         state.mine = bool(data.get("mine"))
         state.reheating = bool(data.get("reheating"))
         state.urgent = bool(data.get("urgent"))
-        for key in ("boost_until", "held_since"):
+        for key in ("boost_until", "held_since", "held_until"):
             try:
                 setattr(state, key, dt_util.parse_datetime(data[key]) if data.get(key) else None)
             except (TypeError, ValueError):
@@ -175,6 +188,16 @@ def _since(moment: datetime, now: datetime) -> str:
     return local.strftime("%H:%M" if local.date() == dt_util.as_local(now).date() else "%a %H:%M")
 
 
+def _until(moment: datetime, now: datetime) -> str:
+    """18:00 today, 06:30 tomorrow, or Thu 06:30 after that."""
+    local, today = dt_util.as_local(moment), dt_util.as_local(now).date()
+    if local.date() == today:
+        return local.strftime("%H:%M")
+    if local.date() == today + timedelta(days=1):
+        return local.strftime("%H:%M tomorrow")
+    return local.strftime("%a %H:%M")
+
+
 class HotWater:
     """The cylinder, heated in the gaps the radiators leave."""
 
@@ -187,6 +210,10 @@ class HotWater:
         self._last_look: datetime | None = None
         self._rest_until: datetime | None = None
         self._stale_logged = False
+        # What Hearth last asked the switch for, and when.
+        self._sent: tuple[bool, datetime] | None = None
+        # When the switch last came back from unavailable.
+        self._back_at: datetime | None = None
 
     # --- settings --------------------------------------------------------
     @property
@@ -246,15 +273,35 @@ class HotWater:
     def problem(self) -> str | None:
         if self.switch_state() is None:
             return "Can't heat the hot water: the Call for hot water switch is unavailable"
-        held = self.state.held_since
+        held, until = self.state.held_since, self.state.held_until
         now = dt_util.utcnow()
-        if held is not None and now - held >= timedelta(hours=HW_HELD_WARN_HOURS):
+        if held is not None and until is not None and self._misses(until):
+            return (f"The hot water was turned off by hand, so it won't be hot by {_until(until, now)}. "
+                    f"Hearth heats it again from {_until(until, now)}, or press Let Hearth decide to heat it now")
+        if held is not None and until is None and now - held >= timedelta(hours=HW_HELD_WARN_HOURS):
             return f"The hot water has been off by hand since {_since(held, now)}: hand it back to Hearth to heat the tank again"
         if self.sensor and self.tank_temp() is None:
             return "The tank sensor isn't reporting: heating the hot water by time"
         return None
 
+    def _misses(self, ready: datetime) -> bool:
+        """Whether the tank, kept off until then, won't be ready by then."""
+        temp = self.tank_temp()
+        if temp is not None:
+            return temp < self.reheat_below
+        st = self.state
+        return not (st.heating_for == ready and st.delivered >= self.minutes)
+
     # --- deciding --------------------------------------------------------
+    def _next_ready_by(self, now: datetime) -> datetime | None:
+        """When an off by hand ends, in UTC: the next "ready by" time, or on
+        Holiday the end of it. None when there's none to end at."""
+        if self.hub.house_mode == HOUSE_HOLIDAY:
+            back = self.hub.holiday_until
+            return back if back is not None and back > now else None
+        moment = next_ready(dt_util.as_local(now), parse_times(self.hub.settings.get(CONF_HW_READY)))
+        return dt_util.as_utc(moment) if moment else None
+
     def _ready_by(self, now: datetime) -> datetime | None:
         """The moment the tank is being heated for, in UTC. On Holiday that's
         the end of the holiday; otherwise the next "ready by" time."""
@@ -321,16 +368,27 @@ class HotWater:
             self.operation, self.status = OFF, "The Call for hot water switch is unavailable"
             self._last_look = None
             return
-        if switch == "off" and (st.mine or st.by_hand):
-            # Turned off by somebody else: it stays off until handed back.
-            st.mine = st.by_hand = False
-            st.boost_until, st.held_since = None, now
-            _LOGGER.info("The hot water was turned off by hand: Hearth leaves it off until it's handed back")
+        # Somebody's hand was seen as it happened (handle_state_change). Any
+        # other difference is the switch, not a person: the Nest restarting,
+        # or Fledge's lease running out. Hearth puts it back below.
+        if switch == "off" and st.mine:
+            st.mine = False
             self.hub.async_save()
         elif switch == "on" and not st.mine and not st.by_hand:
-            # Turned on by somebody else: it heats the tank to full.
-            st.by_hand, st.held_since = True, None
+            # Taken as Hearth's, so it's turned off below if not wanted.
+            st.mine = True
             self.hub.async_save()
+        if st.held_since is not None:
+            if st.held_until is None:
+                # Held before 1.0.0b13, with no end: it ends at the next
+                # "ready by" time after it began.
+                st.held_until = self._next_ready_by(st.held_since)
+                self.hub.async_save()
+            if st.held_until is not None and now >= st.held_until:
+                _LOGGER.info("The hot water was off by hand until %s: Hearth has it back", _hhmm(st.held_until))
+                st.held_since = st.held_until = None
+                self._rest_until = None
+                self.hub.async_save()
         ready = self._ready_by(now)
         self._count(now, ready)
         wants, idle_words = self._wants(now, ready)
@@ -350,6 +408,9 @@ class HotWater:
                 self.hub.async_save()
             full = temp is not None and temp >= self.target
             if not full and (st.boost_until is None or now < st.boost_until):
+                if switch == "off":
+                    # Came back off (the Nest restarted): still wanted on.
+                    await self._send(True)
                 self.operation = HEATING
                 self.status = self._by_hand_words(temp, quiet)
                 return
@@ -359,8 +420,14 @@ class HotWater:
             self.hub.async_save()
 
         if st.held_since is not None:
+            if st.mine:
+                # Came back on while it's meant to be off.
+                await self._send(False)
+                st.mine = False
+                self.hub.async_save()
             self.operation = OFF
-            self.status = f"Off by hand since {_since(st.held_since, now)}"
+            self.status = (f"Off by hand until {_until(st.held_until, now)}" if st.held_until
+                           else f"Off by hand since {_since(st.held_since, now)}")
             return
 
         if st.mine:
@@ -424,6 +491,7 @@ class HotWater:
     async def _send(self, on: bool) -> bool:
         """Turn the switch on or off. Fledge keeps the thermostat's hot water
         going while it's on."""
+        self._sent = (on, dt_util.utcnow())
         try:
             await self.hass.services.async_call(
                 self.switch.split(".")[0], "turn_on" if on else "turn_off", {"entity_id": self.switch},
@@ -435,28 +503,65 @@ class HotWater:
         return True
 
     # --- by hand ---------------------------------------------------------
+    def handle_state_change(self, old: State | None, new: State | None) -> None:
+        """The switch changed: decide, as it happens, whether a hand did it."""
+        now = dt_util.utcnow()
+        before = old.state if old is not None else None
+        after = new.state if new is not None else None
+        if new is None or after not in ("on", "off") or before == after:
+            return
+        if before not in ("on", "off"):
+            # Back from unavailable or unknown: what it says now is what the
+            # device woke up with, not anybody's hand.
+            self._back_at = now
+            _LOGGER.info("%s is back, %s: not taken as by hand", self.switch, after)
+            return
+        if self._back_at is not None and now - self._back_at < timedelta(seconds=RECONNECT_GRACE_SECONDS):
+            return
+        ctx = self.hub.context.id
+        if new.context.id == ctx or new.context.parent_id == ctx:
+            return
+        on = after == "on"
+        if self._sent is not None and self._sent[0] == on and now - self._sent[1] < timedelta(seconds=HW_ECHO_SECONDS):
+            return  # Hearth's own, reported back
+        st = self.state
+        if on and not st.mine and not st.by_hand:
+            # Turned on by somebody: it heats the tank to full.
+            st.by_hand, st.held_since, st.held_until = True, None, None
+            _LOGGER.info("The hot water was turned on by hand")
+            self.hub.async_save()
+        elif not on and (st.mine or st.by_hand):
+            self._hold(now)
+            _LOGGER.info("The hot water was turned off by hand: Hearth leaves it off until %s",
+                         _hhmm(st.held_until) if st.held_until else "it's handed back")
+
+    def _hold(self, now: datetime) -> None:
+        """Off by hand: kept off until the next "ready by" time."""
+        st = self.state
+        st.mine = st.by_hand = False
+        st.boost_until, st.held_since = None, now
+        st.held_until = self._next_ready_by(now)
+        self.hub.async_save()
+
     async def async_boost(self, minutes: int) -> None:
         """A boost somebody asked for: it runs whatever the radiators want,
         for so many minutes or until the tank is full."""
         st = self.state
-        st.mine, st.held_since = False, None
+        st.mine, st.held_since, st.held_until = False, None, None
         st.by_hand, st.boost_until = True, dt_util.utcnow() + timedelta(minutes=minutes)
         await self._send(True)
         self.hub.async_save()
 
     async def async_stop(self) -> None:
         """Turn the hot water off, whoever started it, and keep it off until
-        it's handed back."""
-        st = self.state
-        st.mine = st.by_hand = False
-        st.boost_until, st.held_since = None, dt_util.utcnow()
+        the next "ready by" time, or until it's handed back."""
+        self._hold(dt_util.utcnow())
         if self.on():
             await self._send(False)
-        self.hub.async_save()
 
     async def async_resume(self) -> None:
         """Hand the hot water back to Hearth after it was turned off by hand."""
-        self.state.held_since = None
+        self.state.held_since = self.state.held_until = None
         self._rest_until = None
         self.hub.async_save()
 
@@ -478,6 +583,8 @@ class HotWater:
             "on_by_hand": self.state.by_hand,
             "boost_until": self.state.boost_until.isoformat() if self.state.boost_until else None,
             "off_by_hand_since": self.state.held_since.isoformat() if self.state.held_since else None,
+            # When Hearth takes the hot water back after it was turned off by hand.
+            "off_by_hand_until": self.state.held_until.isoformat() if self.state.held_until else None,
             "by": "temperature" if self.tank_temp() is not None else "time",
             "full_at": self.target if self.sensor else None,
             "top_up_below": self.reheat_below if self.sensor else None,

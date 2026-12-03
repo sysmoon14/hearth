@@ -6,7 +6,7 @@
 
 import {
   VERSION, TICKS, boostLabel, clamp, copy, deg, esc, heating, holidayBack, hotWaterNote, houseLock, isOff, mins, nowPct, num, preheating, problemOf, reasonOf, statusOf, stripHtml, targetLabel, todayBlocks,
-} from "./hearth-common.js?v=1.0.0b12";
+} from "./hearth-common.js?v=1.0.0b13";
 
 const HOUSE = [["home", "Home"], ["away", "Away"], ["holiday", "Holiday"]];
 const MODES = [["auto", "Schedule"], ["heat", "Fixed"], ["off", "Off"]];
@@ -796,7 +796,7 @@ class HearthPanel extends HTMLElement {
             </details>` : `
             <div class="caps step">When to heat it</div>
             ${this._clockRows(h, secRow)}`}
-            <div class="kv"><span>By hand<span class="sub">The switch is yours too. Turn it on and the tank heats ${h.hot_water_sensor ? "to full" : `for up to ${Number(h.hot_water_minutes)} minutes`} whatever the radiators are doing, then Hearth carries on. Turn it off and it stays off until you press Let Hearth decide on the Rooms tab. After a day off, Hearth reminds you under Settings → Repairs.</span></span></div>
+            <div class="kv"><span>By hand<span class="sub">The switch is yours too. Turn it on and the tank heats ${h.hot_water_sensor ? "to full" : `for up to ${Number(h.hot_water_minutes)} minutes`} whatever the radiators are doing, then Hearth carries on. Turn it off and it stays off until the next ready-by time, when Hearth takes it back, or until you press Let Hearth decide on the Rooms tab. If that means the tank won't be hot in time, Hearth says so straight away. The Nest restarting doesn't count as turning it off.</span></span></div>
             <div class="kv"><span>If Hearth or Home Assistant stops<span class="sub">The hot water goes off within ten minutes. To heat it without Hearth, use the boost on the thermostat, or turn the thermostat's own hot water schedule back on: Hearth never changes it.</span></span></div>` : ""}
           </div>
         </section>
@@ -849,12 +849,12 @@ class HearthPanel extends HTMLElement {
     if (!h.hot_water_switch) return "Hearth isn't heating the hot water. Choose the thermostat's Call for hot water switch below and it will, fitting it around the radiators.";
     if (h.hot_water_sensor) {
       const floor = Math.min(Number(h.hot_water_heat_anyway_below ?? 40), Number(h.hot_water_reheat_below) - 1);
-      return `Hearth keeps the tank between ${deg(h.hot_water_reheat_below)} and ${deg(h.hot_water_target)}, heating it in the gaps when no room is using the radiators. If it ever falls below ${deg(floor)}, it doesn't wait: the boiler heats the rooms and the tank together. Turned on by hand, it heats to ${deg(h.hot_water_target)} and Hearth carries on; turned off by hand, it stays off until you hand it back.`;
+      return `Hearth keeps the tank between ${deg(h.hot_water_reheat_below)} and ${deg(h.hot_water_target)}, heating it in the gaps when no room is using the radiators. If it ever falls below ${deg(floor)}, it doesn't wait: the boiler heats the rooms and the tank together. Turned on by hand, it heats to ${deg(h.hot_water_target)} and Hearth carries on; turned off by hand, it stays off until the next ready-by time, or until you hand it back.`;
     }
     const times = h.hot_water_ready_by || [];
     if (!times.length) return "No times are set, so Hearth won't heat the tank.";
     const list = times.length > 1 ? `${times.slice(0, -1).join(", ")} and ${times[times.length - 1]}` : times[0];
-    return `Hearth heats the tank for up to ${Number(h.hot_water_minutes)} minutes before ${list}, in a gap when no room is using the radiators. Turned off by hand, it stays off until you hand it back.`;
+    return `Hearth heats the tank for up to ${Number(h.hot_water_minutes)} minutes before ${list}, in a gap when no room is using the radiators. Turned off by hand, it stays off until the next ready-by time, or until you hand it back.`;
   }
 
   // The clock settings: the plan without a tank sensor, the fallback with one.

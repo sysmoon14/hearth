@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "hearth"
-VERSION = "1.0.0b12"
+VERSION = "1.0.0b13"
 
 # Zone kinds
 KIND_RADIATOR = "radiator"
@@ -152,9 +152,18 @@ HW_CLEAR_MINUTES = 20
 # After the radiators cut a run short, how long they must stay quiet before
 # the hot water starts again.
 HW_REST_MINUTES = 5
-# Hot water turned off by hand stays off; after this long it's raised as a
-# problem, in case it was forgotten.
+# Hot water turned off by hand stays off until the next "ready by" time. With
+# no "ready by" times it stays off until handed back, and after this long
+# it's raised as a problem, in case it was forgotten.
 HW_HELD_WARN_HOURS = 24
+# A switch (or valve, or stat) that's just come back from unavailable says
+# whatever the device woke up with, sometimes in more than one step. For this
+# long after it's back, a change isn't taken as somebody's hand.
+RECONNECT_GRACE_SECONDS = 60
+# A change to what Hearth last asked the hot water switch for, this soon
+# after asking, is Hearth's own (a switch over MQTT reports back with a
+# context of its own, not Hearth's).
+HW_ECHO_SECONDS = 120
 # A tank sensor that hasn't reported for this long isn't trusted: Hearth
 # goes back to minutes of gas until it reports again.
 HW_SENSOR_STALE_MINUTES = 45
