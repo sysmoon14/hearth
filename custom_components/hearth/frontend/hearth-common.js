@@ -2,7 +2,7 @@
 // edits the same way wherever it's shown: the words for what a room is doing,
 // the colours for temperatures, a day's blocks, and the schedule editor.
 
-export const VERSION = "1.0.0b13";
+export const VERSION = "1.0.0b14";
 export const MAX_CHANGES = 6;
 export const DAYS = [["weekdays", "Weekdays · Mon–Fri"], ["weekends", "Weekends · Sat–Sun"]];
 
@@ -110,12 +110,12 @@ export function boostLabel(house, stateObj) {
   const temp = num(house?.attributes?.boost_temp);
   return temp === null ? length : `${deg(temp)} · ${length}`;
 }
-// While the house is Away or on Holiday a tap on − or + wouldn't show (the
+// While Away holds a room down, or on Holiday, a tap on − or + wouldn't show (the
 // house's temperature wins), so they're switched off, with the reason.
 export function houseLock(house, stateObj) {
   const mode = house?.state;
   if (mode === "holiday") return `On Holiday${house.attributes?.holiday_temp != null ? `, kept above ${deg(house.attributes.holiday_temp)}` : ""}. Switch to Home to change a room.`;
-  if (mode === "away" && stateObj?.attributes?.preset_mode !== "boost") return `Away${house.attributes?.away_temp != null ? `, no warmer than ${deg(house.attributes.away_temp)}` : ""}. Boost the room, or switch to Home to change it.`;
+  if (mode === "away" && stateObj?.attributes?.set_back !== false && stateObj?.attributes?.preset_mode !== "boost") return `Away${house.attributes?.away_temp != null ? `, no warmer than ${deg(house.attributes.away_temp)}` : ""}. Boost the room, or switch to Home to change it.`;
   return "";
 }
 export function holidayBack(house) {
@@ -123,6 +123,14 @@ export function holidayBack(house) {
   if (house?.state !== "holiday" || !until) return "";
   const d = new Date(until);
   return `back ${d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })} ${d.toTimeString().slice(0, 5)}`;
+}
+// What the house is up to, when its mode doesn't say it all: when a holiday
+// ends, or when Away starts to cool the rooms.
+export function houseNote(house) {
+  const back = holidayBack(house);
+  if (back) return `Holiday · ${back}`;
+  const from = house?.state === "away" && house.attributes?.away_from ? new Date(house.attributes.away_from) : null;
+  return from && from > new Date() ? `Away · rooms cool from ${from.toTimeString().slice(0, 5)}` : "";
 }
 
 // --- the schedule editor ------------------------------------------------------
@@ -356,5 +364,5 @@ export function hotWaterNote(a) {
     ? "Turned on by hand: it stops when the tank is full, then Hearth carries on"
     : "Turned on by hand: it stops after its time, then Hearth carries on";
   const how = a?.by === "temperature" ? "Heated by the tank's temperature" : `Ready by ${(a?.ready_by || []).join(" and ") || "no times set"}`;
-  return `${how}, when the radiators are quiet`;
+  return `${how}, when the rooms don't need the boiler`;
 }

@@ -164,7 +164,7 @@
   "issues": {
     "room_problem": {
       "title": "Hearth · {room}: {problem}",
-      "description": "{room} has had this problem for a while: {problem}.\\n\\nOpen Hearth in the sidebar to see the room. This goes by itself once the problem does."
+      "description": "{room} has had this problem for a while: {problem}.\n\nOpen Hearth in the sidebar to see the room. This goes by itself once the problem does."
     },
     "switch_unavailable": {
       "title": "Hearth can't ask the boiler for heat",
@@ -173,6 +173,14 @@
     "hot_water_problem": {
       "title": "Hot water: {problem}",
       "description": "{problem}. Hearth carries on as best it can and clears this when it's sorted."
+    },
+    "battery_low": {
+      "title": "Hearth: the {device}'s battery is low",
+      "description": "The {device}'s battery is at {level}%. When it's flat, Hearth can't use it. This goes by itself once the battery is replaced."
+    },
+    "batteries_silent": {
+      "title": "Hearth can't see some battery levels",
+      "description": "No battery level for days from: {devices}. They may be working, but Hearth couldn't warn you before one goes flat. Replace the batteries if they're due, or check the devices in Zigbee2MQTT."
     }
   }
 }

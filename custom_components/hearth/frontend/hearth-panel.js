@@ -5,8 +5,8 @@
 // Hearth's own actions and entities, the same ones the cards use.
 
 import {
-  VERSION, TICKS, boostLabel, clamp, copy, deg, esc, heating, holidayBack, hotWaterNote, houseLock, isOff, mins, nowPct, num, preheating, problemOf, reasonOf, statusOf, stripHtml, targetLabel, todayBlocks,
-} from "./hearth-common.js?v=1.0.0b13";
+  VERSION, TICKS, boostLabel, clamp, copy, deg, esc, heating, hotWaterNote, houseLock, houseNote, isOff, mins, nowPct, num, preheating, problemOf, reasonOf, statusOf, stripHtml, targetLabel, todayBlocks,
+} from "./hearth-common.js?v=1.0.0b14";
 
 const HOUSE = [["home", "Home"], ["away", "Away"], ["holiday", "Holiday"]];
 const MODES = [["auto", "Schedule"], ["heat", "Fixed"], ["off", "Off"]];
@@ -218,7 +218,7 @@ class HearthPanel extends HTMLElement {
     const tabs = [["rooms", "Rooms"], ["history", "History"], ["schedules", "Schedules"], ...(this._admin() ? [["house", "House"]] : [])];
     return `<header class="bar">${menu}
         <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="var(--hp-heat)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICON_FLAME}"/></svg>
-        <h1>Heating</h1>${holidayBack(this._state(this._info.house_mode)) ? `<span class="chip grey">Holiday · ${esc(holidayBack(this._state(this._info.house_mode)))}</span>` : ""}<span class="grow"></span>
+        <h1>Heating</h1>${houseNote(this._state(this._info.house_mode)) ? `<span class="chip grey">${esc(houseNote(this._state(this._info.house_mode)))}</span>` : ""}<span class="grow"></span>
         ${this._info.house_mode ? `<div class="seg" role="group" aria-label="House mode">${HOUSE.map(([k, label]) =>
           `<button data-act="house" data-mode="${k}" aria-pressed="${mode === k}" class="${mode === k ? "on" : ""}">${label}</button>`).join("")}</div>` : ""}
       </header>
@@ -371,7 +371,7 @@ class HearthPanel extends HTMLElement {
         ${devRows}
         <div class="kv"><span>Room temperature<span class="sub">${room.sensor ? esc(this._name(room.sensor)) + (room.kind === "radiator" ? ", fed to the valve" : "") : room.kind === "radiator" ? "The valve's own: it sits on the radiator and reads high" : "The stat's own"}</span></span><span>${sensor ? deg(sensor.state) : deg(a.current_temperature)}</span></div>
         ${room.kind === "radiator" ? `<div class="kv"><span>Turning the valve by hand<span class="sub">Counts the same as − or +</span></span><span>On</span></div>` : ""}
-        <div class="kv"><span>Away · Holiday<span class="sub">The house settings</span></span><span>${deg(this._info.settings.away_temp)} · ${deg(this._info.settings.holiday_temp)}</span></div>
+        <div class="kv"><span>Away · Holiday<span class="sub">${room.warm_while_away ? "Keeps to its schedule while Away (Change room)" : "The house settings"}</span></span><span>${room.warm_while_away ? "Schedule" : deg(this._info.settings.away_temp)} · ${deg(this._info.settings.holiday_temp)}</span></div>
         <div class="row flexwrap" style="padding-top:12px">
           <button class="btn" data-act="edit-schedule" data-id="${esc(room.id)}">Edit schedule</button>
           ${this._admin() ? `<button class="btn" data-act="edit" data-id="${esc(room.id)}">Change room</button>
@@ -778,7 +778,7 @@ class HearthPanel extends HTMLElement {
           <p class="plan">${esc(this._hotWaterPlan(h))}</p>
           <div>
             <div class="caps step">What heats it</div>
-            <div class="kv"><span>Call for hot water switch<span class="sub">${h.hot_water_switch ? "Hearth turns this on to heat the tank, and off when the tank is hot or a room needs the boiler" : "Choose the thermostat's Call for hot water switch to let Hearth heat the tank"}</span></span>
+            <div class="kv"><span>Call for hot water switch<span class="sub">${h.hot_water_switch ? "Hearth turns this on to heat the tank, and off when the tank is hot or a radiator or floor needs the boiler" : "Choose the thermostat's Call for hot water switch to let Hearth heat the tank"}</span></span>
               <span class="pick">${this._entityField("hot_water_switch", "switch,input_boolean", "Call for hot water switch", h.hot_water_switch)}</span></div>
             ${h.hot_water_switch ? `
             <div class="kv"><span>Tank temperature sensor<span class="sub">${h.hot_water_sensor ? "The probe on the tank. Hearth goes by its temperature" : "Optional, but better: with a probe on the tank, Hearth heats it by temperature instead of by the clock"}</span></span>
@@ -787,8 +787,8 @@ class HearthPanel extends HTMLElement {
             <div class="caps step">How hot · warmest at the top</div>
             <div class="ladder">
               ${tempRow("hot_water_target", "<b>Full</b>: stop heating at", "Hearth stops here. Set the thermostat on the tank itself a few degrees higher, as a backstop", 40, 65).replace('class="kv"', 'class="kv rung full"')}
-              ${tempRow("hot_water_reheat_below", "<b>Top up</b>: start heating below", "Hearth heats the tank back up to full, but only while no room is using the radiators, so the rooms keep their heat", 30, 60).replace('class="kv"', 'class="kv rung top"')}
-              ${tempRow("hot_water_heat_anyway_below", "<b>Too cold to wait</b>: heat at once below", `Hearth stops waiting for the radiators: the boiler heats the rooms and the tank together until the tank is back to ${deg(h.hot_water_reheat_below)}, then the rest waits for a gap`, 25, 55).replace('class="kv"', 'class="kv rung cold"')}
+              ${tempRow("hot_water_reheat_below", "<b>Top up</b>: start heating below", "Hearth heats the tank back up to full, but only while no radiator or floor is heating, so the rooms keep their heat", 30, 60).replace('class="kv"', 'class="kv rung top"')}
+              ${tempRow("hot_water_heat_anyway_below", "<b>Too cold to wait</b>: heat at once below", `Hearth stops waiting: the radiators share the boiler with the tank, and underfloor rooms pause, until the tank is back to ${deg(h.hot_water_reheat_below)}. Then the rest waits for a gap`, 25, 55).replace('class="kv"', 'class="kv rung cold"')}
             </div>
             <details class="fold" ${this._folds?.hw ? "open" : ""}><summary data-fold="hw">If the tank sensor stops working</summary>
               <div class="sub">Hearth goes by the clock instead until the sensor reports again (it says so on the Rooms tab). Nothing here is used while the sensor works.</div>
@@ -796,7 +796,7 @@ class HearthPanel extends HTMLElement {
             </details>` : `
             <div class="caps step">When to heat it</div>
             ${this._clockRows(h, secRow)}`}
-            <div class="kv"><span>By hand<span class="sub">The switch is yours too. Turn it on and the tank heats ${h.hot_water_sensor ? "to full" : `for up to ${Number(h.hot_water_minutes)} minutes`} whatever the radiators are doing, then Hearth carries on. Turn it off and it stays off until the next ready-by time, when Hearth takes it back, or until you press Let Hearth decide on the Rooms tab. If that means the tank won't be hot in time, Hearth says so straight away. The Nest restarting doesn't count as turning it off.</span></span></div>
+            <div class="kv"><span>By hand<span class="sub">The switch is yours too. Turn it on and the tank heats ${h.hot_water_sensor ? "to full" : `for up to ${Number(h.hot_water_minutes)} minutes`} whatever the radiators are doing, with the underfloor paused, then Hearth carries on. Turn it off and it stays off until the next ready-by time, when Hearth takes it back, or until you press Let Hearth decide on the Rooms tab. If that means the tank won't be hot in time, Hearth says so straight away. The Nest restarting doesn't count as turning it off.</span></span></div>
             <div class="kv"><span>If Hearth or Home Assistant stops<span class="sub">The hot water goes off within ten minutes. To heat it without Hearth, use the boost on the thermostat, or turn the thermostat's own hot water schedule back on: Hearth never changes it.</span></span></div>` : ""}
           </div>
         </section>
@@ -813,10 +813,12 @@ class HearthPanel extends HTMLElement {
       <aside class="sidecol stack">
         <section class="card">
           <h2>Away and Holiday</h2>
-          ${tempRow("away_temp", "Away", "Every room no warmer than", 5, 22)}
+          ${tempRow("away_temp", "Away", "Rooms no warmer than, except any set to keep to their schedule", 5, 22)}
+          ${secRow("away_after_minutes", "Cool the rooms after", "So a short trip out doesn't cool the house or stop a warm-up · 0 does it at once", 0, 240, "min", 1)}
           ${tempRow("holiday_temp", "Holiday", "Every room kept above · the neoHub goes to its own away", 5, 18)}
           <div class="kv"><span>Set from<span class="sub">The Home / Away / Holiday buttons, or automations using ${esc(i.house_mode || "")}</span></span></div>
         </section>
+        ${this._alertsCard(h)}
         <section class="card">
           <h2>Every room</h2>
           ${tempRow("boost_temp", "Boost to", "", 15, 28)}
@@ -831,6 +833,19 @@ class HearthPanel extends HTMLElement {
           <span class="muted small">Hearth ${esc(i.version)} · if Hearth stops, it turns the switch off. Each room says why it's doing what it does; diagnostics are under Settings → Devices & services → Hearth.</span>
         </section>
       </aside></div>`;
+  }
+
+  // Who's told when something goes wrong: any phone Home Assistant can notify.
+  _alertsCard(h) {
+    const chosen = h.alert_phones || [];
+    const phones = [...new Set([...chosen, ...Object.keys(this._hass.states).filter((id) => id.startsWith("notify."))])]
+      .sort((a, b) => this._name(a).localeCompare(this._name(b)));
+    return `<section class="card stack tight">
+      <h2>Alerts</h2>
+      <span class="muted small">Phones told when a problem lasts 15 minutes: a room that can't heat, hot water that won't be ready, or a battery that's running out. Once for each problem.</span>
+      ${phones.length ? phones.map((id) => `<label class="opt ${chosen.includes(id) ? "on" : ""}"><input type="checkbox" data-alert="${esc(id)}" ${chosen.includes(id) ? "checked" : ""}><span>${esc(this._name(id))}</span></label>`).join("")
+        : `<span class="muted small">No phones found. Add the Home Assistant app to one.</span>`}
+    </section>`;
   }
 
   _health(room) {
@@ -849,12 +864,12 @@ class HearthPanel extends HTMLElement {
     if (!h.hot_water_switch) return "Hearth isn't heating the hot water. Choose the thermostat's Call for hot water switch below and it will, fitting it around the radiators.";
     if (h.hot_water_sensor) {
       const floor = Math.min(Number(h.hot_water_heat_anyway_below ?? 40), Number(h.hot_water_reheat_below) - 1);
-      return `Hearth keeps the tank between ${deg(h.hot_water_reheat_below)} and ${deg(h.hot_water_target)}, heating it in the gaps when no room is using the radiators. If it ever falls below ${deg(floor)}, it doesn't wait: the boiler heats the rooms and the tank together. Turned on by hand, it heats to ${deg(h.hot_water_target)} and Hearth carries on; turned off by hand, it stays off until the next ready-by time, or until you hand it back.`;
+      return `Hearth keeps the tank between ${deg(h.hot_water_reheat_below)} and ${deg(h.hot_water_target)}, heating it in the gaps when no radiator or floor is heating. If it ever falls below ${deg(floor)}, it doesn't wait: the radiators share the boiler with it, and the underfloor pauses. Turned on by hand, it heats to ${deg(h.hot_water_target)} and Hearth carries on; turned off by hand, it stays off until the next ready-by time, or until you hand it back.`;
     }
     const times = h.hot_water_ready_by || [];
     if (!times.length) return "No times are set, so Hearth won't heat the tank.";
     const list = times.length > 1 ? `${times.slice(0, -1).join(", ")} and ${times[times.length - 1]}` : times[0];
-    return `Hearth heats the tank for up to ${Number(h.hot_water_minutes)} minutes before ${list}, in a gap when no room is using the radiators. Turned off by hand, it stays off until the next ready-by time, or until you hand it back.`;
+    return `Hearth heats the tank for up to ${Number(h.hot_water_minutes)} minutes before ${list}, in a gap when no radiator or floor is heating. Turned off by hand, it stays off until the next ready-by time, or until you hand it back.`;
   }
 
   // The clock settings: the plan without a tank sensor, the fallback with one.
@@ -930,8 +945,8 @@ class HearthPanel extends HTMLElement {
   _openDialog(room) {
     this._dialog = {
       step: room ? 1 : 0,
-      draft: room ? { id: room.id, name: room.name, kind: room.kind, trvs: [...room.trvs], sensor: room.sensor || null, stat: room.stat || null, profile: room.profile || "", warm_early: room.warm_early !== false }
-        : { id: null, name: "", kind: "radiator", trvs: [], sensor: null, stat: null, profile: "", warm_early: true },
+      draft: room ? { id: room.id, name: room.name, kind: room.kind, trvs: [...room.trvs], sensor: room.sensor || null, stat: room.stat || null, profile: room.profile || "", warm_early: room.warm_early !== false, warm_while_away: !!room.warm_while_away }
+        : { id: null, name: "", kind: "radiator", trvs: [], sensor: null, stat: null, profile: "", warm_early: true, warm_while_away: false },
       error: "",
     };
     this._render();
@@ -992,7 +1007,9 @@ class HearthPanel extends HTMLElement {
             <span class="stack tight"><span>${d.kind === "radiator" ? "The valve's own reading" : "The stat's own reading"}</span><span class="muted small">${own !== null && own !== undefined ? `Reads ${deg(own)} now` : ""}${d.kind === "radiator" ? ": it sits on the radiator, so the room may run cool" : ""}</span></span></label>
         </div>
         ${d.kind === "radiator" ? `<label class="opt ${d.warm_early ? "on" : ""}"><input type="checkbox" ${d.warm_early ? "checked" : ""} data-dialog="warm_early">
-          <span class="stack tight"><span>Start early for warmer changes</span><span class="muted small">So ${esc(d.name)} is already warm at a change's time. Turn it off for a room that shouldn't heat ahead of time, like a bedroom before a short morning slot.</span></span></label>` : ""}`;
+          <span class="stack tight"><span>Start early for warmer changes</span><span class="muted small">So ${esc(d.name)} is already warm at a change's time. Turn it off for a room that shouldn't heat ahead of time, like a bedroom before a short morning slot.</span></span></label>` : ""}
+        <label class="opt ${d.warm_while_away ? "on" : ""}"><input type="checkbox" ${d.warm_while_away ? "checked" : ""} data-dialog="warm_while_away">
+          <span class="stack tight"><span>Keep to its schedule while the house is Away</span><span class="muted small">So ${esc(d.name)} is warm for bedtime whenever you get back. It still cools on Holiday.</span></span></label>`;
     }
     const last = step === 2;
     return `<div class="scrim"><section class="dialog" role="dialog" aria-label="${editing ? "Change a room" : "Add a room"}">
@@ -1116,6 +1133,13 @@ class HearthPanel extends HTMLElement {
       this._render();
       return;
     }
+    if (t.dataset.alert) {
+      const phones = new Set(this._house.alert_phones || []);
+      t.checked ? phones.add(t.dataset.alert) : phones.delete(t.dataset.alert);
+      this._house.alert_phones = [...phones].sort();
+      this._render();
+      return;
+    }
     if (t.dataset.house) {
       const key = t.dataset.house;
       this._house[key] = Number(t.value) * Number(t.dataset.scale || 1);
@@ -1162,6 +1186,7 @@ class HearthPanel extends HTMLElement {
     else if (key === "sensor-pick") d.sensor = t.value;
     else if (key === "sensor-mode" && t.value === "own") d.sensor = null;
     else if (key === "warm_early") d.warm_early = t.checked;
+    else if (key === "warm_while_away") d.warm_while_away = t.checked;
     if (render) this._render();
     else {
       const next = this.shadowRoot.querySelector('[data-act="d-next"]');
@@ -1187,7 +1212,7 @@ class HearthPanel extends HTMLElement {
         type: "hearth/save_room",
         room: { id: d.id, name: d.name.trim(), kind: d.kind, trvs: d.kind === "radiator" ? d.trvs : [],
           sensor: d.sensor || null, stat: d.kind === "underfloor" ? d.stat : null, profile: d.kind === "underfloor" ? (d.profile || null) : null,
-          warm_early: d.warm_early !== false },
+          warm_early: d.warm_early !== false, warm_while_away: !!d.warm_while_away },
       });
       const added = !d.id;
       this._dialog = null;

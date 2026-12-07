@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.0.0b14
+
+**The hot water and the underfloor take turns**
+- While a floor heats, the tank doesn't: the floor's cool water takes the heat, and can draw heat out of a tank that's hot (55° to 50° in 40 minutes). So Hearth no longer heats the two together. The hot water waits for the floor, as it does for the radiators.
+- When the hot water can't wait (below "too cold to wait", or on by hand), the floor is held off instead, and says "Paused while the hot water heats". Afterwards the floor goes back to what it was doing: its schedule, a boost, a + or −, or Away.
+
+**Away**
+- Rooms aren't cooled until the house has been Away for 45 minutes (House → Away and Holiday), so the nursery run no longer stops a warm-up.
+- A room can keep to its schedule while the house is Away (Change room), so it's warm for bedtime.
+
+**Easing off**
+- A radiator room that's nearly warm enough doesn't start the boiler in the hour before its schedule goes cooler.
+
+**Alerts**
+- Choose phones under House → Alerts. They're told, once, about any problem that lasts 15 minutes.
+- Low batteries in valves and room and tank sensors are problems now. Batteries that haven't given a level for three days are listed under Repairs.
+
+**Fixes**
+- Coming home no longer cancels a boost on an underfloor room.
+- A room turned off at its valve or thermostat is remembered over a restart, so turning a valve back up puts the room back on its schedule, not on Fixed.
+- What Hearth remembers is saved before it reloads. A change made in the two seconds before (saving the House tab reloads Hearth) was lost.
+- Coming home only clears a thermostat's hold if Away set one, which ends most of the Heatmiser errors in the log.
+- A room's repair no longer has stray `\n` characters in its text.
+
 ## 1.0.0b13
 
 **The Nest restarting isn't "off by hand"**

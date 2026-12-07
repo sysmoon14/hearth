@@ -173,7 +173,7 @@ def hearth_entry(hass: HomeAssistant, zones: list[dict], **options: Any) -> Mock
     entry = MockConfigEntry(
         domain="hearth", title="Hearth", data={},
         minor_version=3,
-        options={"boiler_switch": RELAY, "demand_on_delay": 0, "demand_off_delay": 0, "zones": zones, **options},
+        options={"boiler_switch": RELAY, "demand_on_delay": 0, "demand_off_delay": 0, "away_after_minutes": 0, "zones": zones, **options},
     )
     entry.add_to_hass(hass)
     return entry
