@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "hearth"
-VERSION = "1.0.0b13"
+VERSION = "1.0.0b14"
 
 # Zone kinds
 KIND_RADIATOR = "radiator"
@@ -53,6 +53,14 @@ CONF_BOOST_MINUTES_UFH = "boost_minutes_underfloor"
 # Per room: whether a radiator room starts early for a warmer change.
 CONF_WARM_EARLY = "warm_early"
 CONF_AWAY_TEMP = "away_temp"
+# How long the house is Away before the rooms are set back, so a short trip
+# out (the nursery run) doesn't cool it or stop a warm-up. 0 does it at once.
+CONF_AWAY_AFTER = "away_after_minutes"
+# Per room: carries on with its schedule while the house is Away, so it's
+# warm for bedtime whenever everyone gets back.
+CONF_WARM_AWAY = "warm_while_away"
+# The phones (notify entities) told about a problem that lasts.
+CONF_ALERTS = "alert_phones"
 CONF_HOLIDAY_TEMP = "holiday_temp"
 CONF_OFF_TEMP = "off_temp"
 CONF_ON_DELAY = "demand_on_delay"
@@ -90,6 +98,8 @@ DEFAULTS = {
     CONF_BOOST_MINUTES: 60,
     CONF_BOOST_MINUTES_UFH: 120,
     CONF_AWAY_TEMP: 16.0,
+    CONF_AWAY_AFTER: 45,
+    CONF_ALERTS: [],
     CONF_HOLIDAY_TEMP: 10.0,
     CONF_OFF_TEMP: 7.0,
     CONF_ON_DELAY: 60,
@@ -111,6 +121,13 @@ STALL_MINUTES = 30
 # A room still well short of its target that hasn't got any warmer for this
 # long, while asking for heat, has a problem worth showing.
 NOT_WARMING_MINUTES = 90
+
+# A room that's nearly warm enough doesn't start asking for heat this soon
+# before its schedule goes cooler (or in the second half of a short warm
+# spell): the boiler ran for half an hour to gain 0.3° just before it was let
+# go. Colder than this below its target, it asks as usual.
+EASE_OFF_MINUTES = 60
+EASE_OFF_BELOW = 0.7
 
 # How often an outside temperature is re-sent to a valve even if unchanged,
 # so the valve never falls back to its own sensor.
@@ -139,9 +156,27 @@ SEED_DAYS = 10
 # version and is dropped when the entry is migrated.
 SETTINGS = (
     CONF_BOILER_SWITCH, CONF_BOOST_TEMP, CONF_BOOST_MINUTES, CONF_BOOST_MINUTES_UFH, CONF_AWAY_TEMP, CONF_HOLIDAY_TEMP,
-    CONF_OFF_TEMP, CONF_ON_DELAY, CONF_OFF_DELAY, CONF_PREHEAT_MAX, CONF_ZONES,
+    CONF_OFF_TEMP, CONF_ON_DELAY, CONF_OFF_DELAY, CONF_PREHEAT_MAX, CONF_ZONES, CONF_AWAY_AFTER, CONF_ALERTS,
     CONF_HW_SWITCH, CONF_HW_SENSOR, CONF_HW_READY, CONF_HW_MINUTES, CONF_HW_TARGET, CONF_HW_REHEAT, CONF_HW_FLOOR,
 )
+
+# An underfloor room heating takes the heat the tank should get (its cooler
+# water even draws heat out of a hot tank), so the two never heat together.
+# The hot water waits for the floor; when it can't wait, the floor is held
+# off instead. The hold is short and renewed, so a floor can't be left off if
+# Hearth stops; sent again if the stat hasn't taken it.
+FLOOR_HOLD_MINUTES = 45
+FLOOR_HOLD_RENEW = 20 * 60
+FLOOR_HOLD_RESEND = 120
+FLOOR_HOLD_RETRY = 30
+# How long hot water that can't wait gives a floor to stop before it heats
+# anyway: shared heat is better than none.
+FLOOR_WAIT_SECONDS = 5 * 60
+
+# A battery at or below this is low. One that hasn't said for this long is
+# mentioned too, or a flat one would never be noticed.
+BATTERY_LOW = 15
+BATTERY_SILENT_HOURS = 72
 
 # How long before a "ready by" time the hot water may start, so it can find a
 # gap between the radiators' warm-ups.

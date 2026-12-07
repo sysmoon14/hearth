@@ -150,3 +150,14 @@ def next_setting(schedule: Schedule, when: datetime) -> tuple[datetime, float] |
         if moment > when:
             return moment, temp
     return None
+
+
+def since(schedule: Schedule, when: datetime) -> datetime | None:
+    """When the schedule began asking for the temperature it's on now."""
+    start, current = None, None
+    for moment, temp in _moments(schedule, when, 0):
+        if moment > when:
+            break
+        if temp != current:
+            start, current = moment, temp
+    return start

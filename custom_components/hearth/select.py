@@ -43,6 +43,8 @@ class HouseMode(HearthEntity, SelectEntity):
             "boost_temp": float(self.hub.settings[CONF_BOOST_TEMP]),
             "away_temp": float(self.hub.settings[CONF_AWAY_TEMP]),
             "holiday_temp": float(self.hub.settings[CONF_HOLIDAY_TEMP]),
+            # While Away: when its rooms are set back, until then as they were.
+            "away_from": self.hub.away_from.isoformat() if self.hub.away_from else None,
             "holiday_until": self.hub.holiday_until.isoformat() if self.hub.holiday_until else None,
         }
 

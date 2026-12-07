@@ -39,6 +39,7 @@ If Hearth stops, it turns the switch off. When it only reloads (after you save a
 - Hearth sets each valve's target and puts the valve in plain heat mode, so the valve's own weekly schedule never runs.
 - It feeds the valve the room's real temperature from a sensor elsewhere in the room, because a valve's own sensor sits on a hot radiator. If that sensor stops reporting for 6 hours (a flat battery), the valve goes back to its own sensor until it reports again, and the room's `room_sensor_stale` attribute is on.
 - It asks for heat with the Call for heat switch while the room is below its target, unless none of its valves is online.
+- It eases off. A room that's within 0.7° of its target doesn't start the boiler in the hour before its schedule goes cooler (or the second half of a short warm spell), and says "Easing off · 18° at 21:00". A room that's already heating carries on.
 - It warms up early. Each room learns how fast it warms, then starts early so a warmer schedule change is reached on time, not started then: "Warming up early for 21° by 07:00". It learns from each warm-up it sees and, the first time, from the recorder's history of when the Call for heat switch was on; once a room has seen two warm-ups of its own, only those count. Set how early it may start (up to 3 hours by default, 0 turns it off) in House settings, and turn it off for one room under Change room. A room on its valve's own sensor learns from that reading, the one it decides it's warm by, but has no history to start from.
 - `binary_sensor.hearth_radiators_want_heat` carries the same on/off, with the rooms asking in `rooms_asking`, for anything else that wants to follow it.
 
@@ -47,6 +48,7 @@ If Hearth stops, it turns the switch off. When it only reloads (after you save a
 - The stat keeps its own early start and carries on if Home Assistant is down. When it starts early, the room says "Warming up early", the same as a radiator room.
 - Hearth learns how fast the floor warms, from the stat's heating and the room's temperature, so the room can say how long it has to go.
 - Writing the schedule to the neoHub can take a minute. It happens in the background, and the room says "Sending the change to the thermostat…" meanwhile.
+- A floor is held off while hot water that can't wait is heated, and says "Paused while the hot water heats". The hold lasts 45 minutes and is renewed while it's needed, so a floor can't be left off if Hearth stops.
 - − and + set the stat's own temperature, which lasts until its next level. Boost and Away are holds on the stat; − and + during a boost change the hold. The Away hold follows the schedule when that's cooler than the away temperature, and is kept up for as long as the house is away.
 - Underfloor rooms call the boiler through their own wiring, so they don't count towards the radiator demand.
 
@@ -70,7 +72,7 @@ Everyone in the house can open it. Only admins see the House tab and can add, ch
 - **Rooms:** Home / Away / Holiday, what the boiler and the underfloor are doing, what happens if Hearth stops, a card per room with its "why" line, and every room's day on one strip. Open a room for its controls, today's temperature against its target, and its devices.
 - **History:** every room's last 24 hours, 3 days or 7 days from the recorder: its temperature against its target, and a strip showing when it was heating, warming up early or off. Above them, how long the boiler was asked for the radiators, how long rooms spent warming up early, and how many warmer schedule changes were reached on time. Hover or touch a graph for the reading at that moment.
 - **Schedules:** one editor for every room: weekdays and weekends, up to six changes a day, copy to the other days or to other rooms. The card's Schedule button opens the same editor.
-- **House:** the Call for heat switch, its delays, Away / Holiday / Boost temperatures, and the rooms with their devices. Add a room walks you through its valves or stat and where its temperature comes from.
+- **House:** the Call for heat switch, its delays, Away / Holiday / Boost temperatures, which phones are told about problems, and the rooms with their devices. Add a room walks you through its valves or stat and where its temperature comes from.
 
 The card loads automatically. Add it to a dashboard:
 
@@ -100,7 +102,9 @@ title: Hot water                    # optional
 
 ## Hot water
 
-Hearth can heat the hot water cylinder too, in the gaps the radiators leave, so the two don't share the boiler for longer than the minute or so it takes to hand over. On the House tab, choose the thermostat's **Call for hot water switch** (Fledge's, on a Nest; any `switch` or `input_boolean` will do). While no radiator room is asking for heat and the tank wants heat, Hearth turns it on; Fledge keeps the thermostat's hot water going while it's on. It starts as soon as the last room stops asking, while Hearth is still calling for heat, so the boiler goes from one to the other without stopping. The moment a room asks, Hearth turns it off, and it doesn't start when a room is due to start warming within 20 minutes.
+Hearth can heat the hot water cylinder too, in the gaps the radiators leave, so the two don't share the boiler for longer than the minute or so it takes to hand over. On the House tab, choose the thermostat's **Call for hot water switch** (Fledge's, on a Nest; any `switch` or `input_boolean` will do). While no radiator room is asking for heat, no underfloor room is heating and the tank wants heat, Hearth turns it on; Fledge keeps the thermostat's hot water going while it's on. It starts as soon as the last room stops asking, while Hearth is still calling for heat, so the boiler goes from one to the other without stopping. The moment a room asks, Hearth turns it off, and it doesn't start when a room is due to start warming within 20 minutes.
+
+The hot water and an underfloor room never heat together: a floor sends back cool water, which takes the heat the tank should get and can draw heat out of a hot tank. Normally the hot water waits for the floor. When it can't wait (below "too cold to wait", or on by hand), the floor is held off instead until it's done. If a floor hasn't stopped after five minutes, a tank that's too cold is heated anyway.
 
 When the tank wants heat depends on whether it has a sensor:
 
@@ -108,7 +112,7 @@ When the tank wants heat depends on whether it has a sensor:
 - **A tank sensor.** A temperature probe on the cylinder. Hearth goes by three temperatures, at any time of day:
   - **Full** (55° to start with): Hearth stops heating here. Keep the cylinder's own thermostat a few degrees higher, as the backstop.
   - **Top up** (45°): below this, the tank is heated back to full, in the gaps the radiators leave.
-  - **Too cold to wait** (40°): below this, the hot water doesn't wait. The boiler heats the rooms and the tank together until the tank is back to the top-up line; the rest waits for a gap. This stops a long cold spell, with the radiators on all evening, from leaving nobody a hot shower.
+  - **Too cold to wait** (40°): below this, the hot water doesn't wait. The radiators share the boiler with the tank, and underfloor rooms pause, until the tank is back to the top-up line; the rest waits for a gap. This stops a long cold spell, with the radiators on all evening, from leaving nobody a hot shower.
 
   If the sensor stops reporting, Hearth goes back to the clock (the times and minutes above) until it reports again. Those settings sit in a folded "If the tank sensor stops working" section on the House tab.
 
@@ -119,6 +123,12 @@ When the tank wants heat depends on whether it has a sensor:
 - A boost started on the Nest itself isn't seen by Hearth.
 
 On Holiday the hot water is off, and is heated before the holiday ends if it has an end. Fledge's switch holds the hot water on for ten minutes at a time, so if Home Assistant stops, the hot water stops within ten minutes; the thermostat's own hot water schedule is never touched, so it can be turned back on by hand.
+
+## Away
+
+Point presence automations at `select.hearth_house_mode`. While the house is Away, rooms are held no warmer than the Away temperature, from 45 minutes after it went Away, so a short trip out doesn't cool the house or stop a warm-up. Set how long under House → Away and Holiday (0 does it at once).
+
+A room can keep to its schedule while the house is Away (Change room → Temperature), so a child's room is warm for bedtime whenever you get back. Every room still cools on Holiday.
 
 ## Entities
 
@@ -142,5 +152,5 @@ On Holiday the hot water is off, and is heated before the holiday ends if it has
 
 ## When something looks wrong
 
-1. Read the room's line on the card: amber means one of its devices is offline, its sensor has stopped reporting, or its schedule hasn't reached its thermostat. A problem that lasts 15 minutes also appears under Settings → Repairs.
+1. Read the room's line on the card: amber means one of its devices is offline, its sensor has stopped reporting, or its schedule hasn't reached its thermostat. A problem that lasts 15 minutes also appears under Settings → Repairs, and is sent to any phones chosen under House → Alerts. A valve or sensor with a low battery (15% or less) is treated the same way; one that hasn't given its battery level for three days is only listed under Repairs.
 2. If that doesn't explain it, download diagnostics: Settings → Devices & services → Hearth → ⋮ → Download diagnostics. It has every room's settings, schedule, temperature source, devices and the boiler's last command.

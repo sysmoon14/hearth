@@ -22,6 +22,8 @@ from homeassistant.util import slugify
 
 from .const import (
     CARD_FILE,
+    CONF_ALERTS,
+    CONF_AWAY_AFTER,
     CONF_AWAY_TEMP,
     CONF_BOILER_SWITCH,
     CONF_BOOST_MINUTES,
@@ -45,6 +47,7 @@ from .const import (
     CONF_SENSOR,
     CONF_STAT,
     CONF_TRVS,
+    CONF_WARM_AWAY,
     CONF_WARM_EARLY,
     CONF_ZONE_ID,
     CONF_ZONES,
@@ -65,7 +68,8 @@ TEMPS = {
     CONF_HW_TARGET: (40, 65), CONF_HW_REHEAT: (30, 60), CONF_HW_FLOOR: (25, 55),
 }
 SECONDS = {CONF_ON_DELAY: (0, 900), CONF_OFF_DELAY: (0, 1800), CONF_BOOST_MINUTES: (15, 240),
-           CONF_BOOST_MINUTES_UFH: (30, 480), CONF_PREHEAT_MAX: (0, 360), CONF_HW_MINUTES: (15, 180)}
+           CONF_BOOST_MINUTES_UFH: (30, 480), CONF_PREHEAT_MAX: (0, 360), CONF_HW_MINUTES: (15, 180),
+           CONF_AWAY_AFTER: (0, 240)}
 OPTIONAL_ENTITIES = (CONF_BOILER_SWITCH, CONF_HW_SWITCH, CONF_HW_SENSOR)
 READY_TIME = vol.Match(r"^([01]\d|2[0-3]):[0-5]\d$")
 SWITCH_DOMAINS = ("switch", "input_boolean")
@@ -130,6 +134,7 @@ def _info(hass: HomeAssistant, entry: ConfigEntry, is_admin: bool) -> dict[str, 
             "stat": zone.get(CONF_STAT),
             "profile": zone.get(CONF_PROFILE),
             "warm_early": bool(zone.get(CONF_WARM_EARLY, True)),
+            "warm_while_away": bool(zone.get(CONF_WARM_AWAY)),
             "schedule": running.state.schedule if running else None,
         })
     return {
@@ -138,7 +143,7 @@ def _info(hass: HomeAssistant, entry: ConfigEntry, is_admin: bool) -> dict[str, 
         "version": VERSION,
         "is_admin": is_admin,
         "rooms": rooms,
-        "settings": {k: options.get(k) for k in (*OPTIONAL_ENTITIES, *TEMPS, *SECONDS, CONF_HW_READY)},
+        "settings": {k: options.get(k) for k in (*OPTIONAL_ENTITIES, *TEMPS, *SECONDS, CONF_HW_READY, CONF_ALERTS)},
         "hot_water": _own(hass, entry, "hot_water", "water_heater"),
         "holiday_until": hub.holiday_until.isoformat() if hub and hub.holiday_until else None,
         "house_mode": _own(hass, entry, "house_mode", "select"),
@@ -177,6 +182,7 @@ ROOM = vol.Schema({
     vol.Optional("stat"): vol.Any(None, cv.entity_id),
     vol.Optional("profile"): vol.Any(None, vol.All(str, vol.Strip, vol.Length(max=40))),
     vol.Optional("warm_early", default=True): bool,
+    vol.Optional("warm_while_away", default=False): bool,
 })
 
 
@@ -228,6 +234,8 @@ def ws_save_room(hass: HomeAssistant, connection: websocket_api.ActiveConnection
                             CONF_KIND: room["kind"], CONF_NAME: room["name"]}
     if room.get("sensor"):
         zone[CONF_SENSOR] = room["sensor"]
+    if room["warm_while_away"]:
+        zone[CONF_WARM_AWAY] = True
     if room["kind"] == KIND_RADIATOR:
         zone[CONF_TRVS] = room["trvs"]
         if not room["warm_early"]:
@@ -265,6 +273,7 @@ HOUSE = {
     vol.Optional(CONF_HW_SWITCH): vol.Any(None, vol.All(cv.entity_id, cv.entity_domain(SWITCH_DOMAINS))),
     vol.Optional(CONF_HW_SENSOR): vol.Any(None, vol.All(cv.entity_id, cv.entity_domain("sensor"))),
     vol.Optional(CONF_HW_READY): vol.All([READY_TIME], vol.Length(max=4)),
+    vol.Optional(CONF_ALERTS): vol.All([vol.All(cv.entity_id, cv.entity_domain("notify"))], vol.Length(max=10)),
     **{vol.Optional(k): vol.All(vol.Coerce(float), vol.Range(min=lo, max=hi)) for k, (lo, hi) in TEMPS.items()},
     **{vol.Optional(k): vol.All(vol.Coerce(int), vol.Range(min=lo, max=hi)) for k, (lo, hi) in SECONDS.items()},
 }

@@ -33,6 +33,7 @@ from .const import (
     CONF_AWAY_TEMP,
     CONF_BOOST_MINUTES,
     CONF_BOOST_MINUTES_UFH,
+    CONF_WARM_AWAY,
     CONF_WARM_EARLY,
     CONF_BOOST_TEMP,
     CONF_HOLIDAY_TEMP,
@@ -48,6 +49,12 @@ from .const import (
     DEFAULT_SCHEDULE,
     DEMAND_ABOVE,
     DEMAND_BELOW,
+    EASE_OFF_BELOW,
+    EASE_OFF_MINUTES,
+    FLOOR_HOLD_MINUTES,
+    FLOOR_HOLD_RENEW,
+    FLOOR_HOLD_RESEND,
+    FLOOR_HOLD_RETRY,
     NOT_WARMING_MINUTES,
     STALL_MINUTES,
     VALVES_SHUT_MINUTES,
@@ -59,7 +66,6 @@ from .const import (
     SENSOR_STALE_HOURS,
     HOUSE_AWAY,
     HOUSE_HOLIDAY,
-    HOUSE_HOME,
     KIND_RADIATOR,
     KIND_UNDERFLOOR,
     MAX_TEMP,
@@ -79,6 +85,7 @@ from .schedule import (
     next_setting,
     normalise,
     parse_valve_day,
+    since,
     temp_at,
 )
 
@@ -163,6 +170,10 @@ class ZoneState:
     warmups: list[WarmUp] = field(default_factory=list)
     learned_with: str | None = None
     seeded: bool = False
+    # Turned off at its valve or stat, not from Hearth.
+    off_at_device: bool = False
+    # Held off (an underfloor room) while the hot water has the boiler.
+    paused: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -176,6 +187,8 @@ class ZoneState:
             "warmups": [w.as_dict() for w in self.warmups],
             "learned_with": self.learned_with,
             "seeded": self.seeded,
+            "off_at_device": self.off_at_device,
+            "paused": self.paused,
         }
 
     @classmethod
@@ -198,6 +211,8 @@ class ZoneState:
         state.warmups = [w for d in data.get("warmups") or [] if (w := WarmUp.from_dict(d))]
         state.learned_with = data.get("learned_with")
         state.seeded = bool(data.get("seeded"))
+        state.off_at_device = bool(data.get("off_at_device"))
+        state.paused = bool(data.get("paused"))
         return state
 
 
@@ -313,11 +328,17 @@ class Zone:
             temp = self.state.boost_temp or self._setting(CONF_BOOST_TEMP)
             return temp, f"Boost to {_deg(temp)} until {_hhmm(self.state.boost_until)}"
         base, reason = self._base(now)
-        if house == HOUSE_AWAY and self.state.mode != MODE_OFF:
+        if self.set_back(now) and self.state.mode != MODE_OFF:
             away = self._setting(CONF_AWAY_TEMP)
             if base > away:
                 return away, f"Away: held at {_deg(away)}"
         return base, reason
+
+    def set_back(self, now: datetime) -> bool:
+        """Whether the house being Away holds this room down now: not until
+        it's been Away a while, and never a room that keeps to its schedule."""
+        start = self.hub.away_from
+        return start is not None and now >= start and not self.config.get(CONF_WARM_AWAY)
 
     def boost_active(self, now: datetime) -> bool:
         return bool(self.state.boost_until and now < self.state.boost_until)
@@ -576,6 +597,7 @@ class Zone:
             "next_change_at": upcoming[0].isoformat() if upcoming else None,
             "next_change_temp": upcoming[1] if upcoming else None,
             "boost_until": self.state.boost_until.isoformat() if self.boost_active(now) else None,
+            "set_back": self.set_back(now),
             "override_until": self.state.override_until.isoformat() if self.state.override_until else None,
             "calling_for_heat": self.calling,
             "status": self.status(now),
@@ -620,8 +642,6 @@ class RadiatorZone(Zone):
         self._shut_since: datetime | None = None
         # Since when the room's sensor has had no reading to give.
         self._sensor_gone_since: float | None = None
-        # Turned off at the valve itself, not from Hearth.
-        self._off_at_valve = False
 
     def watched_entities(self) -> list[str]:
         return [*self.trvs, *super().watched_entities()]
@@ -684,13 +704,37 @@ class RadiatorZone(Zone):
         if room is None:
             self.calling = self.valves_heating()
         elif room < target - DEMAND_BELOW:
-            self.calling = True
+            # Nearly there, and about to be let go: not worth starting for.
+            if was or room < target - EASE_OFF_BELOW or not self.easing_off(now):
+                self.calling = True
         elif room >= target + DEMAND_ABOVE or shut_a_while or self.not_warming_for(now) >= STALL_MINUTES:
             # At the target, or as near as it's going to get: within the
             # band with the valves shut, or no warmer for half an hour.
             self.calling = False
         self._time_warm_up(now, was, target)
         return self.calling
+
+    def easing_off(self, now: datetime) -> tuple[datetime, float] | None:
+        """The cooler change the room is about to be let go to, if that's soon
+        enough that it isn't worth starting the boiler to top it up."""
+        st = self.state
+        if (
+            st.mode != MODE_SCHEDULE or self.hub.house_mode == HOUSE_HOLIDAY or self.set_back(now)
+            or self.boost_active(now) or (st.override_until is not None and now < st.override_until)
+        ):
+            return None
+        local = dt_util.as_local(now)
+        upcoming, start = next_change(st.schedule, local), since(st.schedule, local)
+        if upcoming is None or start is None or upcoming[1] >= temp_at(st.schedule, local):
+            return None
+        window = min(timedelta(minutes=EASE_OFF_MINUTES), (upcoming[0] - start) / 2)
+        return upcoming if upcoming[0] - local <= window else None
+
+    def status(self, now: datetime) -> str:
+        words = super().status(now)
+        if words == "Not heating" and not self.valves_offline() and (upcoming := self.easing_off(now)):
+            return f"Easing off · {_deg(upcoming[1])} at {_when(upcoming[0], now)}"
+        return words
 
     # --- warming up early -------------------------------------------------
     def warm_from(self, now: datetime, upcoming: tuple[datetime, float] | None = None) -> datetime | None:
@@ -711,7 +755,8 @@ class RadiatorZone(Zone):
         if (
             not self.warms_early()
             or st.mode != MODE_SCHEDULE
-            or self.hub.house_mode != HOUSE_HOME
+            or self.hub.house_mode == HOUSE_HOLIDAY
+            or self.set_back(now)
             or self.boost_active(now)
             or (overridden and (upcoming is None or st.override_until > upcoming[0]))
         ):
@@ -733,7 +778,7 @@ class RadiatorZone(Zone):
 
     def _base(self, now: datetime) -> tuple[float, str]:
         temp, reason = super()._base(now)
-        if self.state.mode == MODE_OFF and self._off_at_valve:
+        if self.state.mode == MODE_OFF and self.state.off_at_device:
             return temp, f"Off: turned off at the valve, kept above {_deg(temp)}"
         return temp, reason
 
@@ -849,19 +894,19 @@ class RadiatorZone(Zone):
         self.state.mode = MODE_OFF
         self.state.override_temp = None
         self.state.override_until = None
-        self._off_at_valve = True
+        self.state.off_at_device = True
         await self._changed(sync=False)
 
     async def async_set_mode(self, mode: str) -> None:
-        self._off_at_valve = False
+        self.state.off_at_device = False
         await super().async_set_mode(mode)
 
     async def async_set_target(self, temp: float) -> None:
         self._sent_target.clear()  # the next push is a fresh command
-        if self._off_at_valve and self.state.mode == MODE_OFF:
+        if self.state.off_at_device and self.state.mode == MODE_OFF:
             # Turned off at the valve, and now turned up there (or on a
             # card): the room is back on its schedule, at what was asked.
-            self._off_at_valve = False
+            self.state.off_at_device = False
             self.state.mode = MODE_SCHEDULE
         await super().async_set_target(temp)
 
@@ -939,8 +984,10 @@ class UnderfloorZone(Zone):
         self._sync_tried_at = 0.0
         self._sync_tries = 0
         self._found: dict[tuple[str, str, bool], str] = {}
-        # Turned off on the stat itself, not from Hearth.
-        self._off_on_stat = False
+        # Holding the floor off for the hot water: what's on its way to the
+        # stat, and when one was last sent.
+        self._holding: asyncio.Task | None = None
+        self._held_at: float | None = None
 
     def _sent(self) -> None:
         self._settle_until = monotonic.monotonic() + STAT_SETTLE
@@ -975,11 +1022,11 @@ class UnderfloorZone(Zone):
         self.state.mode = MODE_OFF
         self.state.override_temp = None
         self.state.override_until = None
-        self._off_on_stat = True
+        self.state.off_at_device = True
         await self._changed(sync=False)
 
     async def async_set_mode(self, mode: str) -> None:
-        self._off_on_stat = False
+        self.state.off_at_device = False
         self._away_hold = None  # standby and a new profile both end a hold
         await super().async_set_mode(mode)
 
@@ -990,9 +1037,9 @@ class UnderfloorZone(Zone):
             await super().async_set_target(temp)
             return
         self.state.boost_temp = _clamp(temp)
-        left = (self.state.boost_until - now).total_seconds() / 60
-        self._sent()
-        await self._hold(self.state.boost_temp, max(1, round(left)))
+        if not self.state.paused:
+            self._sent()
+            await self._hold_boost(now)
         await self._changed(sync=False)
 
     @property
@@ -1009,7 +1056,7 @@ class UnderfloorZone(Zone):
     def target(self) -> float | None:
         """The stat's own target is the truth: it runs the schedule (once it
         has caught up with what Hearth last sent)."""
-        if self._settling:
+        if self._settling or self.state.paused:
             return super().target()
         state = self._stat_state
         stat = _float(state.attributes.get(ATTR_TEMPERATURE)) if state else None
@@ -1036,6 +1083,8 @@ class UnderfloorZone(Zone):
     def status(self, now: datetime) -> str:
         if self.syncing:
             return "Sending the change to the thermostat…"
+        if self.state.paused and self.state.mode != MODE_OFF:
+            return "Paused while the hot water heats"
         return super().status(now)
 
     def _profile_for_mode(self) -> str:
@@ -1154,9 +1203,10 @@ class UnderfloorZone(Zone):
     async def _override(self, temp: float) -> None:
         """The stat's own setpoint lasts until its next level: exactly an
         'until the next change' override."""
-        self._sent()
-        self._want, self._tries = temp, 0
-        self._write_setpoint()
+        if not self.state.paused:
+            self._sent()
+            self._want, self._tries = temp, 0
+            self._write_setpoint()
         await self._changed(sync=False)
 
     def _write_setpoint(self) -> None:
@@ -1202,23 +1252,86 @@ class UnderfloorZone(Zone):
         self._sent()
         self._write_setpoint()
 
-    async def _hold(self, temp: float, minutes: int) -> None:
+    async def _hold(self, temp: float, minutes: int) -> bool:
         hours, mins = divmod(minutes, 60)
-        await self._call(
+        return await self._call(
             "heatmiserneo", "hold_on",
             {"entity_id": self.stat, "hold_temperature": temp, "hold_duration": f"{hours:02d}:{mins:02d}:00"},
         )
 
+    async def _hold_boost(self, now: datetime) -> bool:
+        """Hold the stat at the boost's temperature for what's left of it."""
+        left = (self.state.boost_until - now).total_seconds() / 60
+        return await self._hold(self.state.boost_temp or self._setting(CONF_BOOST_TEMP), max(1, round(left)))
+
+    # --- held off while the hot water heats -------------------------------
+    def keep_off(self, want: bool) -> None:
+        """Hold the floor off, or let it go: the hot water can't wait for it.
+        Sent in the background, as the neoHub can be slow to answer, and
+        again if it didn't take."""
+        if self._holding is not None and not self._holding.done():
+            return
+        if want and self.state.mode == MODE_OFF and not self.boost_active(dt_util.utcnow()):
+            return  # in standby, which is off enough
+        ago = None if self._held_at is None else monotonic.monotonic() - self._held_at
+        if ago is not None and ago < FLOOR_HOLD_RETRY:
+            return
+        if want and self.state.paused:
+            if ago is not None and ago < (FLOOR_HOLD_RESEND if self.calling else FLOOR_HOLD_RENEW):
+                return
+        elif want == self.state.paused:
+            return
+        self._held_at = monotonic.monotonic()
+        self._holding = self.hass.async_create_task(
+            self._pause() if want else self._unpause(), f"hearth {self.id} hold"
+        )
+
+    async def _pause(self) -> None:
+        was, self.state.paused = self.state.paused, True
+        self._sent()
+        # The stats take nothing below 7°.
+        if not await self._hold(max(7.0, self._setting(CONF_OFF_TEMP)), FLOOR_HOLD_MINUTES):
+            self.state.paused = was
+        elif not was:
+            _LOGGER.info("%s: held off while the hot water heats", self.name)
+        self.hub.async_save()
+
+    async def _unpause(self) -> None:
+        """Put the stat back to what the room should be doing."""
+        self.state.paused = False
+        self._away_hold = None
+        self._sent()
+        now = dt_util.utcnow()
+        if self.state.mode == MODE_OFF and not self.boost_active(now):
+            ok = True  # standby ends a hold
+        elif self.boost_active(now):
+            if self.in_standby:
+                await self._call("climate", "set_preset_mode", {"entity_id": self.stat, "preset_mode": "home"})
+            ok = await self._hold_boost(now)
+        elif self.set_back(now):
+            ok = await self._keep_away(now)
+        else:
+            ok = await self._call("heatmiserneo", "hold_off", {"entity_id": self.stat})
+            st = self.state
+            if ok and st.mode == MODE_SCHEDULE and st.override_temp is not None and st.override_until and now < st.override_until:
+                self._want, self._tries = st.override_temp, 0
+                self._write_setpoint()
+        self.state.paused = not ok
+        self.hub.async_save()
+
     async def _start_boost(self, minutes: int) -> None:
         """A room that's off is in standby, where the stat ignores a hold:
         it comes out for the boost and goes back after."""
+        if self.state.paused:
+            return  # the boost starts when the floor is let go
         self._sent()
         if self.in_standby:
             await self._call("climate", "set_preset_mode", {"entity_id": self.stat, "preset_mode": "home"})
         await self._hold(self.state.boost_temp or self._setting(CONF_BOOST_TEMP), minutes)
 
     async def _end_boost(self) -> None:
-        await self._call("heatmiserneo", "hold_off", {"entity_id": self.stat})
+        if not self.state.paused:
+            await self._call("heatmiserneo", "hold_off", {"entity_id": self.stat})
         await self._after_boost()
 
     async def _boost_expired(self) -> None:
@@ -1233,28 +1346,31 @@ class UnderfloorZone(Zone):
             return
         await self._keep_away(dt_util.utcnow())
 
-    async def _keep_away(self, now: datetime) -> None:
+    async def _keep_away(self, now: datetime) -> bool:
         """While the house is Away, hold the stat no warmer than the away
         temperature: at what the room would be doing if that's cooler, the
         same as a radiator room. Set again when that changes and before the
         hold runs out, however long the house is away."""
-        if self.hub.house_mode != HOUSE_AWAY or self.state.mode == MODE_OFF or self.boost_active(now):
-            return
+        if not self.set_back(now) or self.state.mode == MODE_OFF or self.boost_active(now) or self.state.paused:
+            return True
         want = min(self._base(now)[0], self._setting(CONF_AWAY_TEMP))
         held = self._away_hold
         if held and held[0] == want and monotonic.monotonic() - held[1] < AWAY_HOLD_RENEW:
-            return
+            return True
         self._away_hold = (want, monotonic.monotonic())
         self._sent()
-        await self._hold(want, AWAY_HOLD_MINUTES)
+        return await self._hold(want, AWAY_HOLD_MINUTES)
 
     async def async_house_changed(self, old: str, new: str) -> None:
         if new == HOUSE_AWAY:
             self._away_hold = None
             await self._keep_away(dt_util.utcnow())
         elif old == HOUSE_AWAY:
-            await self._call("heatmiserneo", "hold_off", {"entity_id": self.stat})
-            self._away_hold = None
+            # Only the Away hold comes off: a boost started on the way home
+            # is a hold too, and so is one for the hot water.
+            held, self._away_hold = self._away_hold, None
+            if held and not self.state.paused and not self.boost_active(dt_util.utcnow()):
+                await self._call("heatmiserneo", "hold_off", {"entity_id": self.stat})
 
     async def async_start(self) -> None:
         """Adopt whatever the stat is already running."""
@@ -1262,7 +1378,7 @@ class UnderfloorZone(Zone):
         if self.in_standby:
             if self.state.mode != MODE_OFF:
                 self.state.mode = MODE_OFF
-                self._off_on_stat = True
+                self.state.off_at_device = True
                 self.hub.async_save()
             return
         stat = self._stat_state
@@ -1273,6 +1389,7 @@ class UnderfloorZone(Zone):
             # Off when Hearth last ran, but the stat is on now: it was turned
             # back on at the stat meanwhile, and the room follows.
             self.state.mode = MODE_SCHEDULE
+            self.state.off_at_device = False
             self.hub.async_save()
         select = self.select
         state = self.hass.states.get(select) if select else None
@@ -1289,7 +1406,7 @@ class UnderfloorZone(Zone):
 
     def desired(self, now: datetime) -> tuple[float, str]:
         if self.state.mode == MODE_OFF and self.hub.house_mode != HOUSE_HOLIDAY and not self.boost_active(now):
-            if self._off_on_stat:
+            if self.state.off_at_device:
                 return self._setting(CONF_OFF_TEMP), "Off: turned off on the thermostat"
             return self._setting(CONF_OFF_TEMP), "Off: the thermostat keeps frost protection"
         temp, reason = super().desired(now)
@@ -1297,7 +1414,8 @@ class UnderfloorZone(Zone):
         if (
             self.preheating(now)
             and self.state.mode == MODE_SCHEDULE
-            and self.hub.house_mode == HOUSE_HOME
+            and self.hub.house_mode != HOUSE_HOLIDAY
+            and not self.set_back(now)
             and not self.boost_active(now)
             and self.state.override_until is None
             and upcoming
@@ -1308,7 +1426,9 @@ class UnderfloorZone(Zone):
         stat_target = _float(stat.attributes.get(ATTR_TEMPERATURE)) if stat else None
         if (
             self.state.mode == MODE_SCHEDULE
-            and self.hub.house_mode not in (HOUSE_AWAY, HOUSE_HOLIDAY)
+            and self.hub.house_mode != HOUSE_HOLIDAY
+            and not self.set_back(now)
+            and not self.state.paused
             and not self.boost_active(now)
             and self.state.override_until is None
             and not self._settling

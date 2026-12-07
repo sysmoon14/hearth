@@ -14,12 +14,17 @@ When the tank wants heat:
 - With a tank sensor, whenever the tank is below its reheat temperature,
   until it's back at its target.
 
-When it may have it: while no radiator room is asking for heat. A run doesn't
-start when a room is about to start warming, and a run that's going is
-stopped the moment a room asks. The one exception: with a tank sensor, a tank
-that's fallen below the "heat anyway" temperature is heated straight away,
-sharing the boiler with the radiators, until it's back to the reheat
-temperature.
+When it may have it: while no radiator room is asking for heat and no floor
+is heating. A run doesn't start when a room is about to start warming, and a
+run that's going is stopped the moment a room asks. The one exception: with a
+tank sensor, a tank that's fallen below the "heat anyway" temperature is
+heated straight away, sharing the boiler with the radiators, until it's back
+to the reheat temperature.
+
+The hot water and an underfloor room never heat together, though: a floor's
+cool water takes the heat the tank should get, and draws heat out of a tank
+that's hot. So hot water that can't wait (that, or on by hand) holds the
+floors off until it's done.
 
 By hand: the switch turned on by somebody else (or hearth.boost_hot_water)
 runs whatever the radiators are doing, until the tank is full (or, with no
@@ -57,6 +62,7 @@ from .const import (
     CONF_HW_SENSOR,
     CONF_HW_SWITCH,
     CONF_HW_TARGET,
+    FLOOR_WAIT_SECONDS,
     HOUSE_HOLIDAY,
     HW_CLEAR_MINUTES,
     HW_ECHO_SECONDS,
@@ -214,6 +220,10 @@ class HotWater:
         self._sent: tuple[bool, datetime] | None = None
         # When the switch last came back from unavailable.
         self._back_at: datetime | None = None
+        # The hot water can't wait, so the floors are being held off; and
+        # since when one has carried on heating regardless.
+        self._first = False
+        self._floor_since: datetime | None = None
 
     # --- settings --------------------------------------------------------
     @property
@@ -361,7 +371,31 @@ class HotWater:
         return True, ""
 
     async def async_update(self, now: datetime) -> None:
-        """Look at the tank and the radiators, and turn the hot water on or off."""
+        """Look at the tank and the rooms, and turn the hot water on or off."""
+        self._first = False
+        await self._decide(now)
+        if not self._first:
+            self._floor_since = None
+            self.hub.let_floors_go()
+
+    def _take_the_boiler(self, now: datetime) -> bool:
+        """The hot water can't wait: hold the floors off, and say whether
+        they've stopped (or won't, and the tank has waited long enough)."""
+        self._first = True
+        self.hub.hold_floors()
+        if not self.hub.floors_calling():
+            self._floor_since = None
+            return True
+        self._floor_since = self._floor_since or now
+        return now - self._floor_since >= timedelta(seconds=FLOOR_WAIT_SECONDS)
+
+    @staticmethod
+    def _waiting_words(rooms: list[str], floors: list[str]) -> str:
+        what = "radiators" if not floors else "underfloor" if not rooms else "heating"
+        names = [*rooms, *floors]
+        return f"Waiting for the {what}: {', '.join(names)} {'is' if len(names) == 1 else 'are'} heating"
+
+    async def _decide(self, now: datetime) -> None:
         st = self.state
         switch = self.switch_state()
         if switch is None:
@@ -392,11 +426,11 @@ class HotWater:
         ready = self._ready_by(now)
         self._count(now, ready)
         wants, idle_words = self._wants(now, ready)
-        asking = self.hub.zones_calling()
+        asking, floors = self.hub.zones_calling(), self.hub.floors_calling()
         # Quiet as soon as no room is asking. Hearth keeps calling for heat
         # for a minute or so after that, and the hot water starts under it:
         # the boiler goes from the radiators to the tank without stopping.
-        quiet = not asking
+        quiet = not asking and not floors
         temp = self.tank_temp()
         # Too cold to wait: the radiators share the boiler with it.
         urgent = st.urgent and wants
@@ -408,11 +442,12 @@ class HotWater:
                 self.hub.async_save()
             full = temp is not None and temp >= self.target
             if not full and (st.boost_until is None or now < st.boost_until):
+                self._take_the_boiler(now)
                 if switch == "off":
                     # Came back off (the Nest restarted): still wanted on.
                     await self._send(True)
                 self.operation = HEATING
-                self.status = self._by_hand_words(temp, quiet)
+                self.status = self._by_hand_words(temp, not asking)
                 return
             # Full, or its time is up: Hearth carries on from here.
             st.by_hand, st.boost_until = False, None
@@ -438,8 +473,10 @@ class HotWater:
                 if wants:
                     self._rest_until = now + timedelta(minutes=HW_REST_MINUTES)
             else:
+                if urgent:
+                    self._take_the_boiler(now)
                 self.operation = HEATING
-                self.status = self._heating_words(temp, ready, quiet)
+                self.status = self._heating_words(temp, ready, not asking)
                 return
 
         if not wants:
@@ -447,15 +484,19 @@ class HotWater:
             self.status = idle_words
             return
         if urgent:
+            if not self._take_the_boiler(now):
+                self.operation = WAITING
+                self.status = f"Too cold to wait: stopping the {' and '.join(floors)} floor first · {temp:.0f}° now"
+                return
             if await self._send(True):
                 st.mine = True
                 self.hub.async_save()
             self.operation = HEATING
-            self.status = self._heating_words(temp, ready, quiet)
+            self.status = self._heating_words(temp, ready, not asking)
             return
         if not quiet:
             self.operation = WAITING
-            self.status = f"Waiting for the radiators: {', '.join(asking)} {'is' if len(asking) == 1 else 'are'} heating"
+            self.status = self._waiting_words(asking, floors)
             return
         due_at = self.hub.radiators_due(now)
         if not may_start(True, due_at, now, timedelta(minutes=HW_CLEAR_MINUTES)):

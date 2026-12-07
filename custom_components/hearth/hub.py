@@ -27,6 +27,8 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CONF_ALERTS,
+    CONF_AWAY_AFTER,
     CONF_BOILER_SWITCH,
     CONF_HW_SWITCH,
     CONF_OFF_DELAY,
@@ -48,7 +50,7 @@ from .const import (
     STORAGE_MINOR_VERSION,
     STORAGE_VERSION,
 )
-from . import preheat
+from . import batteries, preheat
 from .hotwater import HotWater, TankState
 from .zone import RadiatorZone, UnderfloorZone, Zone, ZoneState, make_zone
 
@@ -58,6 +60,8 @@ SIGNAL_UPDATE = f"{DOMAIN}_update"
 # The longest the recorder may take to answer before learning gives up.
 SEED_TIMEOUT = 120
 TICK = timedelta(seconds=30)
+# How often to look again for which devices have batteries.
+BATTERY_LOOK = 600
 
 
 class HearthStore(Store):
@@ -90,9 +94,17 @@ class Hearth:
         self._switch_missing = False
         # When a Holiday ends by itself, if it was given a day to.
         self.holiday_until: datetime | None = None
+        # When the house was last set to Away, while it is.
+        self.away_since: datetime | None = None
         # Problems seen, since when, and the ones raised as repairs.
         self._problem_since: dict[str, float] = {}
         self._issues: set[str] = set()
+        # Problems phones have been told about, and since when each has been
+        # gone: kept over a restart, so one isn't told twice.
+        self._told: set[str] = set()
+        self._gone_since: dict[str, float] = {}
+        self._batteries: list[batteries.Battery] = []
+        self._batteries_at: float | None = None
         self.context = Context()
         self._unsubs: list[Callable[[], None]] = []
         self._eval_pending: Callable[[], None] | None = None
@@ -132,6 +144,11 @@ class Hearth:
             self.house_mode = HOUSE_HOME
         until = stored.get("holiday_until")
         self.holiday_until = dt_util.parse_datetime(until) if until and self.house_mode == HOUSE_HOLIDAY else None
+        if self.house_mode == HOUSE_AWAY:
+            since = stored.get("away_since")
+            # Away from before 1.0.0b14: long enough ago to be set back.
+            self.away_since = (dt_util.parse_datetime(since) if since else None) or dt_util.utc_from_timestamp(0)
+        self._told = set(stored.get("told") or [])
         saved = stored.get("zones", {})
         for config in self.settings.get(CONF_ZONES, []):
             zone = make_zone(self, config, ZoneState.from_dict(saved.get(config[CONF_ZONE_ID])))
@@ -177,6 +194,12 @@ class Hearth:
         self._issues.clear()
         if final and self.hot_water:
             await self.hot_water.async_shutdown()
+        await self._leave_safe(final)
+        # What's waiting to be saved is saved now: a Hearth that's reloading
+        # is about to read it, and a late save would overwrite the new one's.
+        await self.store.async_save(self._data())
+
+    async def _leave_safe(self, final: bool) -> None:
         if not self.radiator_zones or not self.boiler_switch:
             return
         if final:
@@ -201,12 +224,16 @@ class Hearth:
     # --- storage ------------------------------------------------------------
     @callback
     def async_save(self) -> None:
+        if self.stopped:
+            return
         self.store.async_delay_save(self._data, 2)
 
     def _data(self) -> dict[str, Any]:
         return {
             "house_mode": self.house_mode,
             "holiday_until": self.holiday_until.isoformat() if self.holiday_until else None,
+            "away_since": self.away_since.isoformat() if self.away_since else None,
+            "told": sorted(self._told),
             "zones": {zid: z.state.as_dict() for zid, z in self.zones.items()},
             "hot_water": self.hot_water.state.as_dict() if self.hot_water else None,
         }
@@ -318,6 +345,14 @@ class Hearth:
         async_dispatcher_send(self.hass, SIGNAL_UPDATE)
 
     # --- the house -------------------------------------------------------------
+    @property
+    def away_from(self) -> datetime | None:
+        """When the house being Away sets its rooms back: a while after it
+        went Away, so a short trip out changes nothing."""
+        if self.house_mode != HOUSE_AWAY or self.away_since is None:
+            return None
+        return self.away_since + timedelta(minutes=float(self.settings[CONF_AWAY_AFTER]))
+
     async def async_set_house_mode(self, mode: str, until: datetime | None = None) -> None:
         """Home, Away or Holiday. A Holiday can be given the moment it ends,
         when the house goes back to Home by itself."""
@@ -332,6 +367,7 @@ class Hearth:
             return
         old, self.house_mode = self.house_mode, mode
         self.holiday_until = until
+        self.away_since = dt_util.utcnow() if mode == HOUSE_AWAY else None
         self.async_save()
         if mode == HOUSE_HOLIDAY:
             # A boost wouldn't show under Holiday, and would still be
@@ -384,6 +420,9 @@ class Hearth:
                     await self.hot_water.async_update(now)
                 except Exception:  # noqa: BLE001 - the hot water mustn't stop the rooms
                     _LOGGER.exception("Couldn't look after the hot water")
+                    self.let_floors_go()
+            else:
+                self.let_floors_go()
             self._update_issues()
             async_dispatcher_send(self.hass, SIGNAL_UPDATE)
 
@@ -403,6 +442,7 @@ class Hearth:
         if self.boiler_switch and self.radiator_zones and self._switch_missing:
             problems["switch_unavailable"] = ("switch_unavailable", {"switch": self.boiler_switch})
         clock = monotonic.monotonic()
+        self._battery_problems(problems, clock)
         for key in list(self._problem_since):
             if key not in problems:
                 del self._problem_since[key]
@@ -420,6 +460,83 @@ class Hearth:
                 severity=ir.IssueSeverity.WARNING, translation_key=translation, translation_placeholders=words,
             )
             self._issues.add(key)
+            self._tell(key, translation, words)
+        self._forget_told(problems, clock)
+
+    def _battery_problems(self, problems: dict[str, tuple[str, dict[str, str]]], clock: float) -> None:
+        if self._batteries_at is None or clock - self._batteries_at >= BATTERY_LOOK:
+            self._batteries_at = clock
+            devices = [(e, f"{z.name} valve") for z in self.radiator_zones for e in z.trvs]
+            devices += [(z.sensor, f"{z.name} sensor") for z in self.zones.values() if z.sensor]
+            if self.hot_water and self.hot_water.sensor:
+                devices.append((self.hot_water.sensor, "hot water tank sensor"))
+            self._batteries = batteries.find(self.hass, devices)
+        for battery in self._batteries:
+            if batteries.low(self.hass, battery):
+                problems[f"battery_{battery.entity_id}"] = (
+                    "battery_low", {"device": battery.name, "level": f"{batteries.level(self.hass, battery):.0f}"}
+                )
+        quiet = [b.name for b in self._batteries if batteries.silent(self.hass, b)]
+        if quiet:
+            problems["batteries_silent"] = ("batteries_silent", {"devices": ", ".join(quiet)})
+
+    @staticmethod
+    def _told_key(key: str, translation: str, words: dict[str, str]) -> str:
+        # A room with a new problem is worth saying; the hot water's words
+        # have times in them that change by themselves.
+        return f"{key}: {words['problem']}" if translation == "room_problem" else key
+
+    def _tell(self, key: str, translation: str, words: dict[str, str]) -> None:
+        """Tell the phones chosen on the House tab, once for each problem."""
+        told = self._told_key(key, translation, words)
+        phones = list(self.settings.get(CONF_ALERTS) or [])
+        if not phones or told in self._told or translation == "batteries_silent":
+            return
+        self._told.add(told)
+        self.async_save()
+        message = {
+            "room_problem": "{room}: {problem}",
+            "hot_water_problem": "{problem}",
+            "switch_unavailable": "Can't ask the boiler for heat: the Call for heat switch is unavailable",
+            "battery_low": "The {device}'s battery is low ({level}%)",
+        }[translation].format(**words)
+        self.hass.async_create_task(self._send_alert(phones, message), "hearth alert")
+
+    async def _send_alert(self, phones: list[str], message: str) -> None:
+        for phone in phones:
+            try:
+                await self.hass.services.async_call(
+                    "notify", "send_message", {"entity_id": phone, "title": "Hearth", "message": message},
+                    blocking=True, context=self.context,
+                )
+            except Exception as err:  # noqa: BLE001 - one phone mustn't stop the rest
+                _LOGGER.warning("Couldn't tell %s: %s", phone, err)
+
+    def _forget_told(self, problems: dict[str, tuple[str, dict[str, str]]], clock: float) -> None:
+        """A problem that's been gone a while is told again if it comes back;
+        one that only blinked out (a restart) isn't."""
+        now = {self._told_key(key, *problem) for key, problem in problems.items()}
+        for told in list(self._told):
+            if told in now:
+                self._gone_since.pop(told, None)
+            elif clock - self._gone_since.setdefault(told, clock) >= PROBLEM_AFTER_SECONDS:
+                self._told.discard(told)
+                del self._gone_since[told]
+                self.async_save()
+
+    # --- the floors and the hot water ---------------------------------------
+    def floors_calling(self) -> list[str]:
+        return [z.name for z in self.underfloor_zones if z.calling]
+
+    def hold_floors(self) -> None:
+        """The hot water can't wait: hold off any floor that's heating."""
+        for zone in self.underfloor_zones:
+            if zone.calling or zone.state.paused:
+                zone.keep_off(True)
+
+    def let_floors_go(self) -> None:
+        for zone in self.underfloor_zones:
+            zone.keep_off(False)
 
     def zones_calling(self) -> list[str]:
         return [z.name for z in self.radiator_zones if z.calling]
@@ -428,7 +545,7 @@ class Hearth:
         """When a radiator room will next start asking for heat by its
         schedule: its next warmer change, or the early start for it. None
         when nothing is coming that Hearth can see."""
-        if self.house_mode != HOUSE_HOME:
+        if self.house_mode == HOUSE_HOLIDAY:
             return None
         soonest: datetime | None = None
         for zone in self.radiator_zones:
@@ -437,6 +554,8 @@ class Hearth:
                 room = zone.room_temp()
                 if upcoming is None or zone.state.mode != "schedule" or upcoming[1] <= zone.desired(now)[0]:
                     continue
+                if zone.set_back(now):
+                    continue  # Away: it won't warm for it
                 if room is not None and room >= upcoming[1] - DEMAND_BELOW:
                     continue  # already warm enough for it
                 start = (zone.warm_from(now, upcoming) if zone.warms_early() else None) or upcoming[0]
@@ -492,6 +611,8 @@ class Hearth:
         return {
             "house_mode": self.house_mode,
             "holiday_until": self.holiday_until.isoformat() if self.holiday_until else None,
+            "away_from": self.away_from.isoformat() if self.away_from else None,
+            "batteries": {b.name: batteries.level(self.hass, b) for b in self._batteries},
             "boiler_switch": self.boiler_switch,
             "demand": self.demand,
             "last_boiler_command": self.last_boiler_command,
