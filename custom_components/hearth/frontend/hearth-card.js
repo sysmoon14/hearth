@@ -11,9 +11,9 @@
 
 import {
   VERSION, TICKS, STRIP_STYLE, boostLabel, clamp, deg, esc, heating, houseLock, houseNote, isOff, nowPct, problemOf, reasonOf, statusOf, stripHtml, targetLabel, todayBlocks,
-} from "./hearth-common.js?v=1.0.0b14";
+} from "./hearth-common.js?v=1.0.0b15";
 // The hot water card comes with this one, so dashboards need nothing more.
-import "./hearth-hot-water-card.js?v=1.0.0b14";
+import "./hearth-hot-water-card.js?v=1.0.0b15";
 
 const MODES = [["auto", "Schedule"], ["heat", "Fixed"], ["off", "Off"]];
 const HOUSE = [["home", "Home"], ["away", "Away"], ["holiday", "Holiday"]];

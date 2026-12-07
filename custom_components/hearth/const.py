@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "hearth"
-VERSION = "1.0.0b14"
+VERSION = "1.0.0b15"
 
 # Zone kinds
 KIND_RADIATOR = "radiator"
@@ -57,8 +57,12 @@ CONF_AWAY_TEMP = "away_temp"
 # out (the nursery run) doesn't cool it or stop a warm-up. 0 does it at once.
 CONF_AWAY_AFTER = "away_after_minutes"
 # Per room: carries on with its schedule while the house is Away, so it's
-# warm for bedtime whenever everyone gets back.
+# warm for bedtime, for as long as someone looks like being back for it:
+# one of the household within this many miles of home, and not past the time
+# they'd be home by. After that they're out for the night.
 CONF_WARM_AWAY = "warm_while_away"
+CONF_NEAR_MILES = "near_miles"
+CONF_HOME_BY = "home_by"
 # The phones (notify entities) told about a problem that lasts.
 CONF_ALERTS = "alert_phones"
 CONF_HOLIDAY_TEMP = "holiday_temp"
@@ -99,6 +103,8 @@ DEFAULTS = {
     CONF_BOOST_MINUTES_UFH: 120,
     CONF_AWAY_TEMP: 16.0,
     CONF_AWAY_AFTER: 45,
+    CONF_NEAR_MILES: 15,
+    CONF_HOME_BY: "19:30",
     CONF_ALERTS: [],
     CONF_HOLIDAY_TEMP: 10.0,
     CONF_OFF_TEMP: 7.0,
@@ -157,6 +163,7 @@ SEED_DAYS = 10
 SETTINGS = (
     CONF_BOILER_SWITCH, CONF_BOOST_TEMP, CONF_BOOST_MINUTES, CONF_BOOST_MINUTES_UFH, CONF_AWAY_TEMP, CONF_HOLIDAY_TEMP,
     CONF_OFF_TEMP, CONF_ON_DELAY, CONF_OFF_DELAY, CONF_PREHEAT_MAX, CONF_ZONES, CONF_AWAY_AFTER, CONF_ALERTS,
+    CONF_NEAR_MILES, CONF_HOME_BY,
     CONF_HW_SWITCH, CONF_HW_SENSOR, CONF_HW_READY, CONF_HW_MINUTES, CONF_HW_TARGET, CONF_HW_REHEAT, CONF_HW_FLOOR,
 )
 

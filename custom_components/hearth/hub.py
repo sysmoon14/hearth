@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from functools import partial
 import logging
 import time as monotonic
@@ -24,13 +24,15 @@ from homeassistant.helpers.event import (
     async_track_time_interval,
 )
 from homeassistant.helpers.storage import Store
-from homeassistant.util import dt as dt_util
+from homeassistant.util import dt as dt_util, location
 
 from .const import (
     CONF_ALERTS,
     CONF_AWAY_AFTER,
     CONF_BOILER_SWITCH,
+    CONF_HOME_BY,
     CONF_HW_SWITCH,
+    CONF_NEAR_MILES,
     CONF_OFF_DELAY,
     CONF_ON_DELAY,
     CONF_ZONE_ID,
@@ -62,6 +64,10 @@ SEED_TIMEOUT = 120
 TICK = timedelta(seconds=30)
 # How often to look again for which devices have batteries.
 BATTERY_LOOK = 600
+METRES_A_MILE = 1609.344
+# Someone who's near has to go this much further before they aren't, so a
+# room isn't warmed and cooled in turn by somebody on the edge.
+NEAR_SLACK = 1.1
 
 
 class HearthStore(Store):
@@ -96,6 +102,8 @@ class Hearth:
         self.holiday_until: datetime | None = None
         # When the house was last set to Away, while it is.
         self.away_since: datetime | None = None
+        # Whether one of the household was near home when last heard from.
+        self.near = True
         # Problems seen, since when, and the ones raised as repairs.
         self._problem_since: dict[str, float] = {}
         self._issues: set[str] = set()
@@ -148,6 +156,7 @@ class Hearth:
             since = stored.get("away_since")
             # Away from before 1.0.0b14: long enough ago to be set back.
             self.away_since = (dt_util.parse_datetime(since) if since else None) or dt_util.utc_from_timestamp(0)
+            self.near = bool(stored.get("near", True))
         self._told = set(stored.get("told") or [])
         saved = stored.get("zones", {})
         for config in self.settings.get(CONF_ZONES, []):
@@ -233,6 +242,7 @@ class Hearth:
             "house_mode": self.house_mode,
             "holiday_until": self.holiday_until.isoformat() if self.holiday_until else None,
             "away_since": self.away_since.isoformat() if self.away_since else None,
+            "near": self.near,
             "told": sorted(self._told),
             "zones": {zid: z.state.as_dict() for zid, z in self.zones.items()},
             "hot_water": self.hot_water.state.as_dict() if self.hot_water else None,
@@ -275,6 +285,7 @@ class Hearth:
         if self.house_mode == HOUSE_HOLIDAY and self.holiday_until and dt_util.utcnow() >= self.holiday_until:
             _LOGGER.info("The holiday is over: the house is back to Home")
             await self.async_set_house_mode(HOUSE_HOME)
+        self.update_near()
         for zone in self.zones.values():
             try:
                 await zone.async_tick(dt_util.utcnow())
@@ -353,6 +364,40 @@ class Hearth:
             return None
         return self.away_since + timedelta(minutes=float(self.settings[CONF_AWAY_AFTER]))
 
+    def update_near(self) -> None:
+        """Whether one of the household is near enough to be back for
+        bedtime. Nobody saying where they are (a restart) changes nothing."""
+        if self.house_mode != HOUSE_AWAY:
+            return
+        found = []
+        for person in self.hass.states.async_all("person"):
+            lat, lon = person.attributes.get("latitude"), person.attributes.get("longitude")
+            if lat is None or lon is None:
+                continue
+            metres = location.distance(self.hass.config.latitude, self.hass.config.longitude, lat, lon)
+            if metres is not None:
+                found.append(metres)
+        if not found:
+            return
+        limit = float(self.settings[CONF_NEAR_MILES]) * METRES_A_MILE * (NEAR_SLACK if self.near else 1)
+        near = min(found) <= limit
+        if near != self.near:
+            self.near = near
+            self.async_save()
+
+    def not_back(self, now: datetime) -> str | None:
+        """Why nobody looks like being back for bedtime, or None when they do.
+        Out past the time they'd be home by is out for the night, and stays
+        so until someone's back."""
+        if self.away_since is None:
+            return None
+        since = dt_util.as_local(self.away_since)
+        by = time.fromisoformat(self.settings[CONF_HOME_BY])
+        give_up = since.replace(hour=by.hour, minute=by.minute, second=0, microsecond=0)
+        if since >= give_up or dt_util.as_local(now) >= give_up:
+            return "out for the night"
+        return None if self.near else "too far to be back for bedtime"
+
     async def async_set_house_mode(self, mode: str, until: datetime | None = None) -> None:
         """Home, Away or Holiday. A Holiday can be given the moment it ends,
         when the house goes back to Home by itself."""
@@ -368,6 +413,7 @@ class Hearth:
         old, self.house_mode = self.house_mode, mode
         self.holiday_until = until
         self.away_since = dt_util.utcnow() if mode == HOUSE_AWAY else None
+        self.near = True
         self.async_save()
         if mode == HOUSE_HOLIDAY:
             # A boost wouldn't show under Holiday, and would still be
@@ -401,6 +447,7 @@ class Hearth:
             if self.stopped:
                 return
             now = dt_util.utcnow()
+            self.update_near()
             # One room going wrong mustn't stop the others, or the boiler
             # being turned off when nothing wants it.
             for zone in self.zones.values():
@@ -612,6 +659,7 @@ class Hearth:
             "house_mode": self.house_mode,
             "holiday_until": self.holiday_until.isoformat() if self.holiday_until else None,
             "away_from": self.away_from.isoformat() if self.away_from else None,
+            "not_back": self.not_back(now),
             "batteries": {b.name: batteries.level(self.hass, b) for b in self._batteries},
             "boiler_switch": self.boiler_switch,
             "demand": self.demand,

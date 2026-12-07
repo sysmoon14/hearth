@@ -174,6 +174,8 @@ class ZoneState:
     off_at_device: bool = False
     # Held off (an underfloor room) while the hot water has the boiler.
     paused: bool = False
+    # Held (an underfloor room) at the Away temperature.
+    away_held: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -189,6 +191,7 @@ class ZoneState:
             "seeded": self.seeded,
             "off_at_device": self.off_at_device,
             "paused": self.paused,
+            "away_held": self.away_held,
         }
 
     @classmethod
@@ -213,6 +216,7 @@ class ZoneState:
         state.seeded = bool(data.get("seeded"))
         state.off_at_device = bool(data.get("off_at_device"))
         state.paused = bool(data.get("paused"))
+        state.away_held = bool(data.get("away_held"))
         return state
 
 
@@ -331,14 +335,18 @@ class Zone:
         if self.set_back(now) and self.state.mode != MODE_OFF:
             away = self._setting(CONF_AWAY_TEMP)
             if base > away:
-                return away, f"Away: held at {_deg(away)}"
+                why = self.hub.not_back(now) if self.config.get(CONF_WARM_AWAY) else None
+                return away, f"Away: held at {_deg(away)}" + (f", {why}" if why else "")
         return base, reason
 
     def set_back(self, now: datetime) -> bool:
         """Whether the house being Away holds this room down now: not until
-        it's been Away a while, and never a room that keeps to its schedule."""
+        it's been Away a while, and not a room that keeps to its schedule
+        while someone may be back for bedtime."""
         start = self.hub.away_from
-        return start is not None and now >= start and not self.config.get(CONF_WARM_AWAY)
+        if start is None or now < start:
+            return False
+        return not self.config.get(CONF_WARM_AWAY) or self.hub.not_back(now) is not None
 
     def boost_active(self, now: datetime) -> bool:
         return bool(self.state.boost_until and now < self.state.boost_until)
@@ -1262,6 +1270,7 @@ class UnderfloorZone(Zone):
     async def _hold_boost(self, now: datetime) -> bool:
         """Hold the stat at the boost's temperature for what's left of it."""
         left = (self.state.boost_until - now).total_seconds() / 60
+        self.state.away_held = False  # this hold takes its place
         return await self._hold(self.state.boost_temp or self._setting(CONF_BOOST_TEMP), max(1, round(left)))
 
     # --- held off while the hot water heats -------------------------------
@@ -1313,6 +1322,7 @@ class UnderfloorZone(Zone):
         else:
             ok = await self._call("heatmiserneo", "hold_off", {"entity_id": self.stat})
             st = self.state
+            st.away_held = st.away_held and not ok
             if ok and st.mode == MODE_SCHEDULE and st.override_temp is not None and st.override_until and now < st.override_until:
                 self._want, self._tries = st.override_temp, 0
                 self._write_setpoint()
@@ -1327,7 +1337,7 @@ class UnderfloorZone(Zone):
         self._sent()
         if self.in_standby:
             await self._call("climate", "set_preset_mode", {"entity_id": self.stat, "preset_mode": "home"})
-        await self._hold(self.state.boost_temp or self._setting(CONF_BOOST_TEMP), minutes)
+        await self._hold_boost(dt_util.utcnow())
 
     async def _end_boost(self) -> None:
         if not self.state.paused:
@@ -1350,31 +1360,49 @@ class UnderfloorZone(Zone):
         """While the house is Away, hold the stat no warmer than the away
         temperature: at what the room would be doing if that's cooler, the
         same as a radiator room. Set again when that changes and before the
-        hold runs out, however long the house is away."""
-        if not self.set_back(now) or self.state.mode == MODE_OFF or self.boost_active(now) or self.state.paused:
+        hold runs out, however long the house is away. Once it isn't (or the
+        room is let off), the hold comes off, and is tried again until it does:
+        left on, it would keep the room cold for days."""
+        if self.state.mode == MODE_OFF:
+            self.state.away_held = False  # standby ends a hold
             return True
+        if self.boost_active(now) or self.state.paused:
+            return True
+        if not self.set_back(now):
+            self._away_hold = None
+            if not self.state.away_held:
+                return True
+            ok = await self._call("heatmiserneo", "hold_off", {"entity_id": self.stat})
+            if ok:
+                self._sent()
+                self.state.away_held = False
+                self.hub.async_save()
+            return ok
         want = min(self._base(now)[0], self._setting(CONF_AWAY_TEMP))
         held = self._away_hold
         if held and held[0] == want and monotonic.monotonic() - held[1] < AWAY_HOLD_RENEW:
             return True
         self._away_hold = (want, monotonic.monotonic())
+        # Remembered before it's sent: the hold may reach the stat even if
+        # its answer doesn't get back.
+        self.state.away_held = True
+        self.hub.async_save()
         self._sent()
-        return await self._hold(want, AWAY_HOLD_MINUTES)
+        ok = await self._hold(want, AWAY_HOLD_MINUTES)
+        if not ok:
+            self._away_hold = None  # try again
+        return ok
 
     async def async_house_changed(self, old: str, new: str) -> None:
-        if new == HOUSE_AWAY:
-            self._away_hold = None
+        if HOUSE_AWAY in (old, new):
             await self._keep_away(dt_util.utcnow())
-        elif old == HOUSE_AWAY:
-            # Only the Away hold comes off: a boost started on the way home
-            # is a hold too, and so is one for the hot water.
-            held, self._away_hold = self._away_hold, None
-            if held and not self.state.paused and not self.boost_active(dt_util.utcnow()):
-                await self._call("heatmiserneo", "hold_off", {"entity_id": self.stat})
 
     async def async_start(self) -> None:
         """Adopt whatever the stat is already running."""
         await super().async_start()
+        if self.hub.house_mode == HOUSE_AWAY and (held := self._stat_state) and held.attributes.get("hold_on"):
+            # An Away hold from 1.0.0b14, which didn't remember it.
+            self.state.away_held = not self.state.paused and not self.boost_active(dt_util.utcnow())
         if self.in_standby:
             if self.state.mode != MODE_OFF:
                 self.state.mode = MODE_OFF
