@@ -6,7 +6,7 @@
 
 import {
   VERSION, TICKS, boostLabel, clamp, copy, deg, esc, heating, hotWaterNote, houseLock, houseNote, isOff, mins, nowPct, num, preheating, problemOf, reasonOf, statusOf, stripHtml, targetLabel, todayBlocks,
-} from "./hearth-common.js?v=1.0.0b14";
+} from "./hearth-common.js?v=1.0.0b15";
 
 const HOUSE = [["home", "Home"], ["away", "Away"], ["holiday", "Holiday"]];
 const MODES = [["auto", "Schedule"], ["heat", "Fixed"], ["off", "Off"]];
@@ -371,7 +371,7 @@ class HearthPanel extends HTMLElement {
         ${devRows}
         <div class="kv"><span>Room temperature<span class="sub">${room.sensor ? esc(this._name(room.sensor)) + (room.kind === "radiator" ? ", fed to the valve" : "") : room.kind === "radiator" ? "The valve's own: it sits on the radiator and reads high" : "The stat's own"}</span></span><span>${sensor ? deg(sensor.state) : deg(a.current_temperature)}</span></div>
         ${room.kind === "radiator" ? `<div class="kv"><span>Turning the valve by hand<span class="sub">Counts the same as − or +</span></span><span>On</span></div>` : ""}
-        <div class="kv"><span>Away · Holiday<span class="sub">${room.warm_while_away ? "Keeps to its schedule while Away (Change room)" : "The house settings"}</span></span><span>${room.warm_while_away ? "Schedule" : deg(this._info.settings.away_temp)} · ${deg(this._info.settings.holiday_temp)}</span></div>
+        <div class="kv"><span>Away · Holiday<span class="sub">${room.warm_while_away ? `Keeps to its schedule while one of you is within ${Number(this._info.settings.near_miles)} miles, until ${this._info.settings.home_by}` : "The house settings"}</span></span><span>${room.warm_while_away ? "Schedule" : deg(this._info.settings.away_temp)} · ${deg(this._info.settings.holiday_temp)}</span></div>
         <div class="row flexwrap" style="padding-top:12px">
           <button class="btn" data-act="edit-schedule" data-id="${esc(room.id)}">Edit schedule</button>
           ${this._admin() ? `<button class="btn" data-act="edit" data-id="${esc(room.id)}">Change room</button>
@@ -813,10 +813,15 @@ class HearthPanel extends HTMLElement {
       <aside class="sidecol stack">
         <section class="card">
           <h2>Away and Holiday</h2>
-          ${tempRow("away_temp", "Away", "Rooms no warmer than, except any set to keep to their schedule", 5, 22)}
+          ${tempRow("away_temp", "Away", "Rooms no warmer than, except any kept warm for bedtime", 5, 22)}
           ${secRow("away_after_minutes", "Cool the rooms after", "So a short trip out doesn't cool the house or stop a warm-up · 0 does it at once", 0, 240, "min", 1)}
           ${tempRow("holiday_temp", "Holiday", "Every room kept above · the neoHub goes to its own away", 5, 18)}
           <div class="kv"><span>Set from<span class="sub">The Home / Away / Holiday buttons, or automations using ${esc(i.house_mode || "")}</span></span></div>
+          <div class="caps step">Rooms kept warm for bedtime</div>
+          <div class="kv"><span><span class="sub">${esc(this._bedtimeRooms())}</span></span></div>
+          ${secRow("near_miles", "While one of you is within", "Further than this, they cool like the rest", 1, 100, "miles", 1)}
+          <div class="kv"><label for="h-home_by">Until<span class="sub">Not home by then means out for the night: they cool until someone's back</span></label>
+            <span class="unit"><input id="h-home_by" class="time" type="time" value="${esc(h.home_by)}" data-house-time="home_by"></span></div>
         </section>
         ${this._alertsCard(h)}
         <section class="card">
@@ -833,6 +838,12 @@ class HearthPanel extends HTMLElement {
           <span class="muted small">Hearth ${esc(i.version)} · if Hearth stops, it turns the switch off. Each room says why it's doing what it does; diagnostics are under Settings → Devices & services → Hearth.</span>
         </section>
       </aside></div>`;
+  }
+
+  // Which rooms are kept warm while Away, or how to choose one.
+  _bedtimeRooms() {
+    const names = this._info.rooms.filter((r) => r.warm_while_away).map((r) => r.name);
+    return names.length ? `${names.join(", ")} ${names.length > 1 ? "keep" : "keeps"} to ${names.length > 1 ? "their schedules" : "its schedule"} while the house is Away:` : "None yet. Edit a room to keep it warm while the house is Away.";
   }
 
   // Who's told when something goes wrong: any phone Home Assistant can notify.
@@ -1009,7 +1020,7 @@ class HearthPanel extends HTMLElement {
         ${d.kind === "radiator" ? `<label class="opt ${d.warm_early ? "on" : ""}"><input type="checkbox" ${d.warm_early ? "checked" : ""} data-dialog="warm_early">
           <span class="stack tight"><span>Start early for warmer changes</span><span class="muted small">So ${esc(d.name)} is already warm at a change's time. Turn it off for a room that shouldn't heat ahead of time, like a bedroom before a short morning slot.</span></span></label>` : ""}
         <label class="opt ${d.warm_while_away ? "on" : ""}"><input type="checkbox" ${d.warm_while_away ? "checked" : ""} data-dialog="warm_while_away">
-          <span class="stack tight"><span>Keep to its schedule while the house is Away</span><span class="muted small">So ${esc(d.name)} is warm for bedtime whenever you get back. It still cools on Holiday.</span></span></label>`;
+          <span class="stack tight"><span>Keep it warm for bedtime while the house is Away</span><span class="muted small">${esc(d.name)} keeps to its schedule while one of you is within ${Number(this._info.settings.near_miles)} miles, until ${esc(this._info.settings.home_by)}. Further away, or not home by then, and it cools until someone's back. It always cools on Holiday.</span></span></label>`;
     }
     const last = step === 2;
     return `<div class="scrim"><section class="dialog" role="dialog" aria-label="${editing ? "Change a room" : "Add a room"}">
@@ -1130,6 +1141,11 @@ class HearthPanel extends HTMLElement {
       const times = t.value.split(/[\s,;]+/).map((v) => v.replace(".", ":").match(/^(\d{1,2}):(\d{2})$/))
         .filter((m) => m && Number(m[1]) < 24 && Number(m[2]) < 60).map((m) => `${m[1].padStart(2, "0")}:${m[2]}`);
       this._house[t.dataset.houseTimes] = [...new Set(times)].sort().slice(0, 4);
+      this._render();
+      return;
+    }
+    if (t.dataset.houseTime) {
+      if (/^\d{2}:\d{2}$/.test(t.value)) this._house[t.dataset.houseTime] = t.value;
       this._render();
       return;
     }
@@ -1380,6 +1396,7 @@ select,input[type=number],input[type=text],input[type=time],input[type=datetime-
 input[type=time],input[type=datetime-local]{color-scheme:light dark;font-size:15px}
 .unit{display:inline-flex;align-items:center;gap:6px}
 .unit input{width:84px;text-align:right}
+.unit input.time{width:124px}
 .switch{width:44px;height:24px;border-radius:12px;border:0;padding:0;background:rgba(127,127,127,.5);position:relative;cursor:pointer;flex:none}
 .switch span{position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:9px;background:#fff;transition:left .15s}
 .switch.on{background:var(--primary-color)}

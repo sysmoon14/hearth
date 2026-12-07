@@ -10,7 +10,7 @@ from homeassistant.helpers import entity_registry as er, issue_registry as ir
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
-from .conftest import KITCHEN_ZONE, OFFICE, OFFICE_SENSOR, OFFICE_TRV, RELAY
+from .conftest import KITCHEN, KITCHEN_ZONE, OFFICE, OFFICE_SENSOR, OFFICE_TRV, RELAY
 from .test_zones import _setup, _tick
 
 ROOM = "climate.office"
@@ -97,6 +97,199 @@ async def test_a_boost_on_the_way_home_lasts(hass: HomeAssistant, house, calls, 
     await hass.async_block_till_done()
     assert not calls.of("heatmiserneo", "hold_off")
     assert calls.of("heatmiserneo", "hold_on")[-1]["hold_temperature"] == 22.0
+
+
+# --- warm for bedtime ------------------------------------------------------------
+ROSA = {**OFFICE, "warm_while_away": True}
+
+
+def _person(hass, who: str, miles: float | None) -> None:
+    """Somebody so many miles due north of home, or nowhere known."""
+    where = {} if miles is None else {
+        "latitude": hass.config.latitude + miles * 1609.344 / 111_195, "longitude": hass.config.longitude,
+    }
+    hass.states.async_set(f"person.{who}", "not_home", where)
+
+
+def _warm(hass) -> bool:
+    return hass.states.get(ROOM).attributes["set_back"] is False
+
+
+async def test_warm_for_bedtime_while_someones_near(hass: HomeAssistant, house, calls, freezer) -> None:
+    _at(freezer, "2026-11-13T12:00:00+00:00")
+    await _setup(hass, calls, [ROSA])
+    _person(hass, "ben", 40)
+    _person(hass, "alex", 6)
+    await _house(hass, "away")
+    await _tick(hass, freezer, minutes=1)
+    assert _warm(hass)  # one of them is near
+
+    # Both a long way off: it cools, and says why.
+    _person(hass, "alex", 40)
+    _at(freezer, "2026-11-13T17:30:00+00:00")
+    await _tick(hass, freezer, minutes=1)
+    assert not _warm(hass)
+    assert hass.states.get(ROOM).attributes["reason"] == "Away: held at 16°, too far to be back for bedtime"
+    assert hass.states.get(RELAY).state == "off"
+
+    # On the way back.
+    _person(hass, "ben", 12)
+    await _tick(hass, freezer, minutes=1)
+    assert _warm(hass)
+
+
+async def test_the_edge_of_near_doesnt_flick(hass: HomeAssistant, house, calls, freezer) -> None:
+    _at(freezer, "2026-11-13T12:00:00+00:00")
+    await _setup(hass, calls, [ROSA])
+    await _house(hass, "away")
+    for miles, warm in ((14.9, True), (15.5, True), (17, False), (15.5, False), (14.9, True)):
+        _person(hass, "ben", miles)
+        await _tick(hass, freezer, minutes=1)
+        assert _warm(hass) is warm, miles
+
+
+async def test_not_knowing_where_anyone_is_changes_nothing(hass: HomeAssistant, house, calls, freezer) -> None:
+    _at(freezer, "2026-11-13T12:00:00+00:00")
+    entry = await _setup(hass, calls, [ROSA])
+    _person(hass, "ben", 40)
+    await _house(hass, "away")
+    await _tick(hass, freezer, minutes=1)
+    assert not _warm(hass)
+    _person(hass, "ben", None)
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    await _tick(hass, freezer, minutes=1)
+    assert not _warm(hass)
+    # A new trip starts from home, so near.
+    await _house(hass, "home")
+    await _house(hass, "away")
+    await _tick(hass, freezer, minutes=1)
+    assert _warm(hass)
+
+
+async def test_not_home_in_time_is_out_for_the_night(hass: HomeAssistant, house, calls, freezer) -> None:
+    _at(freezer, "2026-11-13T14:00:00+00:00")
+    await _setup(hass, calls, [ROSA])
+    _person(hass, "ben", 2)  # staying round the corner
+    await _house(hass, "away")
+    _at(freezer, "2026-11-13T19:28:00+00:00")
+    await _tick(hass, freezer, minutes=1)
+    assert _warm(hass)
+    await _tick(hass, freezer, minutes=2)
+    assert not _warm(hass)
+    assert hass.states.get(ROOM).attributes["reason"] == "Away: held at 16°, out for the night"
+    # Not for the morning either, or the next evening.
+    for when in ("2026-11-14T07:30:00+00:00", "2026-11-14T18:30:00+00:00"):
+        _at(freezer, when)
+        await _tick(hass, freezer, minutes=1)
+        assert not _warm(hass), when
+    await _house(hass, "home")
+    await hass.async_block_till_done()
+    assert _warm(hass)
+    assert hass.states.get(ROOM).attributes["temperature"] == 19.0
+
+
+async def test_leaving_late_is_out_for_the_night(hass: HomeAssistant, house, calls, freezer) -> None:
+    _at(freezer, "2026-11-13T20:15:00+00:00")
+    await _setup(hass, calls, [ROSA])
+    _person(hass, "ben", 2)
+    await _house(hass, "away")
+    await _tick(hass, freezer, minutes=1)
+    assert not _warm(hass)
+
+
+async def test_the_time_to_be_home_by_is_the_clocks(hass: HomeAssistant, house, calls, freezer) -> None:
+    """In summer, 19:30 is 18:30 UTC."""
+    _at(freezer, "2026-07-10T14:00:00+00:00")
+    await _setup(hass, calls, [ROSA])
+    await _house(hass, "away")
+    _at(freezer, "2026-07-10T18:25:00+00:00")
+    await _tick(hass, freezer, minutes=1)
+    assert _warm(hass)
+    await _tick(hass, freezer, minutes=5)
+    assert not _warm(hass)
+
+
+async def test_a_floor_kept_warm_is_let_off_and_held_again(hass: HomeAssistant, house, calls, freezer) -> None:
+    _at(freezer, "2026-11-13T12:00:00+00:00")
+    await _setup(hass, calls, [{**KITCHEN_ZONE, "warm_while_away": True}])
+    on, off = (lambda: len(calls.of("heatmiserneo", "hold_on"))), (lambda: len(calls.of("heatmiserneo", "hold_off")))
+    _person(hass, "ben", 40)
+    await _house(hass, "away")
+    await _tick(hass, freezer, minutes=1)
+    assert (on(), off()) == (1, 0)
+    _person(hass, "ben", 5)
+    await _tick(hass, freezer, minutes=1)
+    assert (on(), off()) == (1, 1)
+    await _tick(hass, freezer, minutes=5)
+    assert (on(), off()) == (1, 1)
+    _person(hass, "ben", 40)
+    await _tick(hass, freezer, minutes=1)
+    assert (on(), off()) == (2, 1)
+
+
+# --- the Away hold always comes off --------------------------------------------------
+async def test_coming_home_during_a_restart_takes_the_hold_off(hass: HomeAssistant, house, calls, freezer) -> None:
+    _at(freezer, "2026-11-13T07:30:00+00:00")
+    entry = await _setup(hass, calls, [KITCHEN_ZONE])
+    await _house(hass, "away")
+    await hass.async_block_till_done()
+    assert calls.of("heatmiserneo", "hold_on")
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    # Home before Hearth's first look round.
+    await _house(hass, "home")
+    await hass.async_block_till_done()
+    assert calls.of("heatmiserneo", "hold_off") == [{"entity_id": KITCHEN}]
+
+
+async def test_a_hold_from_before_is_taken_off_too(hass: HomeAssistant, house, calls, freezer, hass_storage) -> None:
+    """1.0.0b14 didn't remember it had set one."""
+    _at(freezer, "2026-11-13T12:00:00+00:00")
+    hass_storage["hearth"] = {"version": 1, "minor_version": 2, "key": "hearth", "data": {
+        "house_mode": "away", "away_since": "2026-11-13T09:00:00+00:00", "zones": {"kitchen": {"mode": "schedule"}}}}
+    stat = hass.states.get(KITCHEN)
+    hass.states.async_set(KITCHEN, stat.state, {**stat.attributes, "hold_on": True, "hold_temp": 16})
+    await _setup(hass, calls, [KITCHEN_ZONE])
+    await _house(hass, "home")
+    await hass.async_block_till_done()
+    assert calls.of("heatmiserneo", "hold_off")
+
+
+async def test_a_hold_that_wont_come_off_is_tried_again(hass: HomeAssistant, house, calls, freezer) -> None:
+    _at(freezer, "2026-11-13T07:30:00+00:00")
+    await _setup(hass, calls, [KITCHEN_ZONE])
+    await _house(hass, "away")
+    await hass.async_block_till_done()
+    tries = []
+
+    async def fails(call):
+        tries.append(call)
+        if len(tries) < 3:
+            raise RuntimeError("the neoHub didn't answer")
+
+    hass.services.async_register("heatmiserneo", "hold_off", fails)
+    await _house(hass, "home")
+    for _ in range(5):
+        await _tick(hass, freezer, seconds=35)
+    assert len(tries) == 3
+
+
+async def test_the_hold_is_tried_again_if_it_didnt_take(hass: HomeAssistant, house, calls, freezer) -> None:
+    _at(freezer, "2026-11-13T07:30:00+00:00")
+    await _setup(hass, calls, [KITCHEN_ZONE])
+    tries = []
+
+    async def fails(call):
+        tries.append(call)
+        if len(tries) < 2:
+            raise RuntimeError("the neoHub didn't answer")
+
+    hass.services.async_register("heatmiserneo", "hold_on", fails)
+    await _house(hass, "away")
+    for _ in range(4):
+        await _tick(hass, freezer, seconds=35)
+    assert len(tries) == 2
 
 
 # --- off at the valve ----------------------------------------------------------
@@ -290,15 +483,21 @@ async def test_the_new_settings_are_saved(hass: HomeAssistant, house, calls, has
     assert entry.options["away_after_minutes"] == 30 and entry.options["alert_phones"] == PHONES
     await ws.send_json({"id": 2, "type": "hearth/save_house", "settings": {"alert_phones": ["light.hall"]}})
     assert not (await ws.receive_json())["success"]
-    room = {"id": "office", "name": "Office", "kind": "radiator", "trvs": [OFFICE_TRV], "sensor": OFFICE_SENSOR}
-    await ws.send_json({"id": 3, "type": "hearth/save_room", "room": {**room, "warm_while_away": True}})
+    await ws.send_json({"id": 10, "type": "hearth/save_house", "settings": {"near_miles": 20, "home_by": "20:00"}})
     assert (await ws.receive_json())["success"]
     await hass.async_block_till_done()
-    await ws.send_json({"id": 4, "type": "hearth/info"})
+    assert entry.options["near_miles"] == 20 and entry.options["home_by"] == "20:00"
+    await ws.send_json({"id": 11, "type": "hearth/save_house", "settings": {"home_by": "half seven"}})
+    assert not (await ws.receive_json())["success"]
+    room = {"id": "office", "name": "Office", "kind": "radiator", "trvs": [OFFICE_TRV], "sensor": OFFICE_SENSOR}
+    await ws.send_json({"id": 13, "type": "hearth/save_room", "room": {**room, "warm_while_away": True}})
+    assert (await ws.receive_json())["success"]
+    await hass.async_block_till_done()
+    await ws.send_json({"id": 14, "type": "hearth/info"})
     info = (await ws.receive_json())["result"]
     assert info["rooms"][0]["warm_while_away"] is True
     assert info["settings"]["alert_phones"] == PHONES
-    await ws.send_json({"id": 5, "type": "hearth/save_room", "room": room})
+    await ws.send_json({"id": 15, "type": "hearth/save_room", "room": room})
     assert (await ws.receive_json())["success"]
     await hass.async_block_till_done()
     assert "warm_while_away" not in entry.options["zones"][0]

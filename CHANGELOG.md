@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.0b15
+
+**Warm for bedtime, if you'll be back for it**
+- A room kept to its schedule while the house is Away now does so only while one of you is within 15 miles, and until 19:30. Further away, or not home by then, and it cools until someone's back. Both are set under House → Away and Holiday. If nobody's location is known (just after a restart), the last one stands.
+- The room says why it's cool: "Away: held at 16°, out for the night".
+
+**Fix**
+- An Away hold on an underfloor room is remembered over a restart, and taken off when it should be. In 1.0.0b14, coming home while Home Assistant restarted could leave the room at the Away temperature for up to four days.
+
 ## 1.0.0b14
 
 **The hot water and the underfloor take turns**

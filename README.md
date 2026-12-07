@@ -128,7 +128,7 @@ On Holiday the hot water is off, and is heated before the holiday ends if it has
 
 Point presence automations at `select.hearth_house_mode`. While the house is Away, rooms are held no warmer than the Away temperature, from 45 minutes after it went Away, so a short trip out doesn't cool the house or stop a warm-up. Set how long under House → Away and Holiday (0 does it at once).
 
-A room can keep to its schedule while the house is Away (Change room → Temperature), so a child's room is warm for bedtime whenever you get back. Every room still cools on Holiday.
+A room can be kept warm for bedtime while the house is Away (Change room → Temperature). It keeps to its schedule while anyone Home Assistant tracks is within 15 miles, until 19:30. If everyone's further away than that, or nobody's home by then, it cools like the rest: not home by 19:30 means out for the night, and it stays cool until someone's back. Set both under House → Away and Holiday. Every room still cools on Holiday.
 
 ## Entities
 
