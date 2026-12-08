@@ -49,7 +49,7 @@ class HotWaterTank(HearthEntity, WaterHeaterEntity):
     @property
     def native_target_temperature(self) -> float | None:
         tank = self.hub.hot_water
-        return tank.target if tank.tank_temp() is not None else None
+        return tank.full if tank.tank_temp() is not None else None
 
     if not hasattr(WaterHeaterEntity, "native_current_temperature"):
         # Home Assistant before the temperatures were renamed.

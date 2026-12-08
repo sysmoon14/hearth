@@ -109,10 +109,11 @@ The hot water and an underfloor room never heat together: a floor sends back coo
 When the tank wants heat depends on whether it has a sensor:
 
 - **No tank sensor.** Give the times you want hot water ready by (06:30 and 18:00 to start with). From six hours before each, the tank is owed so many minutes of gas and takes them whenever the radiators are quiet. The cylinder's own thermostat stops the boiler when the tank is hot.
-- **A tank sensor.** A temperature probe on the cylinder. Hearth goes by three temperatures, at any time of day:
+- **A tank sensor.** A temperature probe on the cylinder. Hearth goes by these temperatures, at any time of day:
   - **Full** (55° to start with): Hearth stops heating here. Keep the cylinder's own thermostat a few degrees higher, as the backstop.
   - **Top up** (45°): below this, the tank is heated back to full, in the gaps the radiators leave.
   - **Too cold to wait** (40°): below this, the hot water doesn't wait. The radiators share the boiler with the tank, and underfloor rooms pause, until the tank is back to the top-up line; the rest waits for a gap. This stops a long cold spell, with the radiators on all evening, from leaving nobody a hot shower.
+  - **Once a week** (60°): a tank kept cooler than this is heated to it every week, against legionella. A week after the tank was last that hot, its next top-up carries on up to 60° ("Weekly run to 60° · 52° now"). If it hasn't got there a week later, it's a problem. If full is 60° or more, every run does the job.
 
   If the sensor stops reporting, Hearth goes back to the clock (the times and minutes above) until it reports again. Those settings sit in a folded "If the tank sensor stops working" section on the House tab.
 
@@ -137,7 +138,7 @@ A room can be kept warm for bedtime while the house is Away (Change room → Tem
 | `climate.<room>` | One per room. `hvac_action` is `heating`, `preheating` (warming up early), `idle` or `off` in every room. Attributes include `status`, `reason`, `problem` (set when a valve, stat or room sensor is offline), `minutes_to_target`, `preheating`, `warm_up_rate` (degrees an hour), `warm_ups`, `schedule`, `next_change_at`, `next_change_temp`, `calling_for_heat`, `kind` and `devices`; radiator rooms also have `preheat_from`. |
 | `select.hearth_house_mode` | Home, Away or Holiday. Point presence automations here. Its attributes carry the boost length and temperature. |
 | `binary_sensor.hearth_radiators_want_heat` | On while the boiler is wanted for the radiators. Its attributes list which rooms are asking. |
-| `water_heater.hearth_hot_water` | There once a Call for hot water switch is chosen. Its state is `heating`, `waiting` (for the radiators), `idle` or `off`. Attributes include `status`, `heating`, `set_by_hearth`, `on_by_hand`, `boost_until`, `off_by_hand_since`, `by` (`time` or `temperature`), `ready_by`, `next_ready_by`, `minutes_heated`, `minutes_wanted` and `problem`. |
+| `water_heater.hearth_hot_water` | There once a Call for hot water switch is chosen. Its state is `heating`, `waiting` (for the radiators), `idle` or `off`. Attributes include `status`, `heating`, `set_by_hearth`, `on_by_hand`, `boost_until`, `off_by_hand_since`, `by` (`time` or `temperature`), `weekly_to`, `weekly_due`, `ready_by`, `next_ready_by`, `minutes_heated`, `minutes_wanted` and `problem`. |
 
 ## Actions
 

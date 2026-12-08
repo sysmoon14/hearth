@@ -6,7 +6,7 @@
 
 import {
   VERSION, TICKS, boostLabel, clamp, copy, deg, esc, heating, hotWaterNote, houseLock, houseNote, isOff, mins, nowPct, num, preheating, problemOf, reasonOf, statusOf, stripHtml, targetLabel, todayBlocks,
-} from "./hearth-common.js?v=1.0.0b15";
+} from "./hearth-common.js?v=1.0.0b16";
 
 const HOUSE = [["home", "Home"], ["away", "Away"], ["holiday", "Holiday"]];
 const MODES = [["auto", "Schedule"], ["heat", "Fixed"], ["off", "Off"]];
@@ -786,6 +786,7 @@ class HearthPanel extends HTMLElement {
             ${h.hot_water_sensor ? `
             <div class="caps step">How hot · warmest at the top</div>
             <div class="ladder">
+              ${tempRow("hot_water_weekly_to", "<b>Once a week</b>: carry on up to", this._weeklyNote(h), 60, 65).replace('class="kv"', 'class="kv rung weekly"')}
               ${tempRow("hot_water_target", "<b>Full</b>: stop heating at", "Hearth stops here. Set the thermostat on the tank itself a few degrees higher, as a backstop", 40, 65).replace('class="kv"', 'class="kv rung full"')}
               ${tempRow("hot_water_reheat_below", "<b>Top up</b>: start heating below", "Hearth heats the tank back up to full, but only while no radiator or floor is heating, so the rooms keep their heat", 30, 60).replace('class="kv"', 'class="kv rung top"')}
               ${tempRow("hot_water_heat_anyway_below", "<b>Too cold to wait</b>: heat at once below", `Hearth stops waiting: the radiators share the boiler with the tank, and underfloor rooms pause, until the tank is back to ${deg(h.hot_water_reheat_below)}. Then the rest waits for a gap`, 25, 55).replace('class="kv"', 'class="kv rung cold"')}
@@ -870,12 +871,22 @@ class HearthPanel extends HTMLElement {
   }
 
   // Entity pickers ----------------------------------------------------------------
+  // When the weekly hot run is next due, under its setting.
+  _weeklyNote(h) {
+    const a = this._state(this._info.hot_water)?.attributes || {};
+    if (Number(h.hot_water_weekly_to) <= Number(h.hot_water_target)) return "Not needed: every run goes this hot";
+    const due = a.weekly_due ? new Date(a.weekly_due) : null;
+    const next = !due || Number.isNaN(due.getTime()) ? "" : due <= new Date() ? " Due at the next top-up"
+      : ` Next due from ${due.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })}`;
+    return `Kills any legionella. A week after the tank was last this hot, its next top-up doesn't stop at full.${next}`;
+  }
+
   // What the hot water settings add up to, in plain words.
   _hotWaterPlan(h) {
     if (!h.hot_water_switch) return "Hearth isn't heating the hot water. Choose the thermostat's Call for hot water switch below and it will, fitting it around the radiators.";
     if (h.hot_water_sensor) {
       const floor = Math.min(Number(h.hot_water_heat_anyway_below ?? 40), Number(h.hot_water_reheat_below) - 1);
-      return `Hearth keeps the tank between ${deg(h.hot_water_reheat_below)} and ${deg(h.hot_water_target)}, heating it in the gaps when no radiator or floor is heating. If it ever falls below ${deg(floor)}, it doesn't wait: the radiators share the boiler with it, and the underfloor pauses. Turned on by hand, it heats to ${deg(h.hot_water_target)} and Hearth carries on; turned off by hand, it stays off until the next ready-by time, or until you hand it back.`;
+      return `Hearth keeps the tank between ${deg(h.hot_water_reheat_below)} and ${deg(h.hot_water_target)}, heating it in the gaps when no radiator or floor is heating.${Number(h.hot_water_weekly_to) > Number(h.hot_water_target) ? ` Once a week it goes up to ${deg(h.hot_water_weekly_to)}, against legionella.` : ""} If it ever falls below ${deg(floor)}, it doesn't wait: the radiators share the boiler with it, and the underfloor pauses. Turned on by hand, it heats to ${deg(h.hot_water_target)} and Hearth carries on; turned off by hand, it stays off until the next ready-by time, or until you hand it back.`;
     }
     const times = h.hot_water_ready_by || [];
     if (!times.length) return "No times are set, so Hearth won't heat the tank.";
@@ -1405,6 +1416,7 @@ details{font-size:14px}
 .plan{margin:0;line-height:1.5}
 .step{padding:16px 0 4px}
 .ladder .rung{border-left:4px solid var(--hp-line);padding-left:12px}
+.ladder .rung.weekly{border-left-color:var(--hp-heat);border-left-style:dashed}
 .ladder .rung.full{border-left-color:var(--hp-heat)}
 .ladder .rung.top{border-left-color:var(--hp-warn)}
 .ladder .rung.cold{border-left-color:var(--primary-color)}

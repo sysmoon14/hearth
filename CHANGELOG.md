@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.0b16
+
+**A cooler tank, and 60° once a week**
+- The tank can be kept below 60° without the risk of legionella. A week after it was last at 60°, its next top-up carries on up to 60° and says "Weekly run to 60°". It's under House → Hot water. The last few degrees are slow (57° to 60° took nearly two hours) and are soon lost again, so a lower "full" saves gas.
+- If the tank hasn't reached 60° for two weeks, it's a problem, like any other: under Repairs, and on the phones chosen for alerts.
+
 ## 1.0.0b15
 
 **Warm for bedtime, if you'll be back for it**
