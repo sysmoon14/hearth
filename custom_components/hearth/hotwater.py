@@ -21,6 +21,10 @@ tank sensor, a tank that's fallen below the "heat anyway" temperature is
 heated straight away, sharing the boiler with the radiators, until it's back
 to the reheat temperature.
 
+A tank that's kept below 60° is heated to it once a week, against legionella:
+a week after it was last that hot, its next run carries on up to 60°, however
+long that takes to fit in.
+
 The hot water and an underfloor room never heat together, though: a floor's
 cool water takes the heat the tank should get, and draws heat out of a tank
 that's hot. So hot water that can't wait (that, or on by hand) holds the
@@ -56,6 +60,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_HW_FLOOR,
+    CONF_HW_HOT_RUN,
     CONF_HW_MINUTES,
     CONF_HW_READY,
     CONF_HW_REHEAT,
@@ -67,6 +72,8 @@ from .const import (
     HW_CLEAR_MINUTES,
     HW_ECHO_SECONDS,
     HW_HELD_WARN_HOURS,
+    HW_HOT_RUN_DAYS,
+    HW_HOT_RUN_LATE_DAYS,
     HW_REST_MINUTES,
     HW_SENSOR_STALE_MINUTES,
     HW_WINDOW_HOURS,
@@ -147,6 +154,8 @@ class TankState:
     # With a sensor: fell below the "heat anyway" temperature, so heating
     # whatever the radiators are doing until back to the reheat temperature.
     urgent: bool = False
+    # With a sensor: from when the tank is due its weekly run.
+    hot_due: datetime | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -159,6 +168,7 @@ class TankState:
             "boost_until": self.boost_until.isoformat() if self.boost_until else None,
             "held_since": self.held_since.isoformat() if self.held_since else None,
             "held_until": self.held_until.isoformat() if self.held_until else None,
+            "hot_due": self.hot_due.isoformat() if self.hot_due else None,
         }
 
     @classmethod
@@ -174,7 +184,7 @@ class TankState:
         state.mine = bool(data.get("mine"))
         state.reheating = bool(data.get("reheating"))
         state.urgent = bool(data.get("urgent"))
-        for key in ("boost_until", "held_since", "held_until"):
+        for key in ("boost_until", "held_since", "held_until", "hot_due"):
             try:
                 setattr(state, key, dt_util.parse_datetime(data[key]) if data.get(key) else None)
             except (TypeError, ValueError):
@@ -239,6 +249,21 @@ class HotWater:
         return float(self.hub.settings[CONF_HW_TARGET])
 
     @property
+    def hot_run_at(self) -> float:
+        return float(self.hub.settings[CONF_HW_HOT_RUN])
+
+    def hot_run_due(self, now: datetime) -> bool:
+        """Whether the tank's next run is its weekly one. A tank that's
+        always heated that far doesn't need one."""
+        due = self.state.hot_due
+        return bool(self.sensor) and self.hot_run_at > self.target and due is not None and now >= due
+
+    @property
+    def full(self) -> float:
+        """Where a run stops: the target, or hotter on the weekly run."""
+        return self.hot_run_at if self.hot_run_due(dt_util.utcnow()) else self.target
+
+    @property
     def reheat_below(self) -> float:
         return min(float(self.hub.settings[CONF_HW_REHEAT]), self.target - 1)
 
@@ -292,6 +317,9 @@ class HotWater:
             return f"The hot water has been off by hand since {_since(held, now)}: hand it back to Hearth to heat the tank again"
         if self.sensor and self.tank_temp() is None:
             return "The tank sensor isn't reporting: heating the hot water by time"
+        if self.hot_run_due(now) and now - self.state.hot_due >= timedelta(days=HW_HOT_RUN_LATE_DAYS):
+            return (f"The tank hasn't reached {self.hot_run_at:.0f}° for {HW_HOT_RUN_DAYS + HW_HOT_RUN_LATE_DAYS} days, "
+                    "and should every week, against legionella. Press Boost to heat it now")
         return None
 
     def _misses(self, ready: datetime) -> bool:
@@ -347,7 +375,7 @@ class HotWater:
             if self.hub.house_mode == HOUSE_HOLIDAY and ready is None:
                 st.reheating = st.urgent = False
                 return False, "Holiday: the hot water is off"
-            if temp >= self.target:
+            if temp >= self.full:
                 st.reheating = False
             elif temp < self.reheat_below:
                 st.reheating = True
@@ -373,10 +401,28 @@ class HotWater:
     async def async_update(self, now: datetime) -> None:
         """Look at the tank and the rooms, and turn the hot water on or off."""
         self._first = False
+        self._watch_for_hot(now)
         await self._decide(now)
         if not self._first:
             self._floor_since = None
             self.hub.let_floors_go()
+
+    def _watch_for_hot(self, now: datetime) -> None:
+        """Once the tank has been hot enough, whoever heated it, it's a week
+        until its next weekly run. One Hearth has never seen that hot is due
+        straight away."""
+        st, temp = self.state, self.tank_temp()
+        if temp is not None and temp >= self.hot_run_at:
+            due = now + timedelta(days=HW_HOT_RUN_DAYS)
+            if st.hot_due is None or due - st.hot_due >= timedelta(hours=1):
+                st.hot_due = due
+                self.hub.async_save()
+        elif self.sensor and st.hot_due is None:
+            st.hot_due = now
+            self.hub.async_save()
+        elif self.hub.house_mode == HOUSE_HOLIDAY and st.hot_due is not None and st.hot_due < now:
+            # Still due when the holiday ends, but not late: it couldn't run.
+            st.hot_due = now
 
     def _take_the_boiler(self, now: datetime) -> bool:
         """The hot water can't wait: hold the floors off, and say whether
@@ -440,7 +486,7 @@ class HotWater:
                 # No tank sensor (or it's stopped): it runs for a time instead.
                 st.boost_until = now + timedelta(minutes=self.minutes)
                 self.hub.async_save()
-            full = temp is not None and temp >= self.target
+            full = temp is not None and temp >= self.full
             if not full and (st.boost_until is None or now < st.boost_until):
                 self._take_the_boiler(now)
                 if switch == "off":
@@ -517,14 +563,15 @@ class HotWater:
         if self.state.boost_until is not None:
             words += f" until {_hhmm(self.state.boost_until)}"
         if temp is not None:
-            words += f" · heating to {self.target:.0f}°, {temp:.0f}° now"
+            words += f" · heating to {self.full:.0f}°, {temp:.0f}° now"
         return words + ("" if quiet else " · sharing the boiler with the radiators")
 
     def _heating_words(self, temp: float | None, ready: datetime | None, quiet: bool = True) -> str:
         if temp is not None:
             if self.state.urgent and not quiet:
                 return f"Too cold to wait: heating to {self.reheat_below:.0f}° alongside the radiators · {temp:.0f}° now"
-            return f"Heating to {self.target:.0f}° · {temp:.0f}° now"
+            what = "Weekly run" if self.hot_run_due(dt_util.utcnow()) else "Heating"
+            return f"{what} to {self.full:.0f}° · {temp:.0f}° now"
         left = max(0.0, self.minutes - self.state.delivered)
         for_words = f" for {_hhmm(ready)}" if ready else ""
         return f"Heating{for_words} · {round(left)} min to go"
@@ -627,9 +674,12 @@ class HotWater:
             # When Hearth takes the hot water back after it was turned off by hand.
             "off_by_hand_until": self.state.held_until.isoformat() if self.state.held_until else None,
             "by": "temperature" if self.tank_temp() is not None else "time",
-            "full_at": self.target if self.sensor else None,
+            "full_at": self.full if self.sensor else None,
             "top_up_below": self.reheat_below if self.sensor else None,
             "heat_anyway_below": self.heat_anyway_below if self.sensor else None,
+            # The weekly run against legionella, and from when it's due.
+            "weekly_to": self.hot_run_at if self.sensor and self.hot_run_at > self.target else None,
+            "weekly_due": self.state.hot_due.isoformat() if self.sensor and self.state.hot_due else None,
             "tank_sensor": self.sensor,
             "ready_by": list(self.hub.settings.get(CONF_HW_READY) or []),
             "next_ready_by": upcoming.isoformat() if upcoming else None,

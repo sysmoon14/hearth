@@ -114,8 +114,16 @@ async def test_house_settings(hass: HomeAssistant, house, calls, hass_ws_client)
     await ws.send_json({"id": 3, "type": "hearth/save_house", "settings": {"away_temp": 40}})
     assert not (await ws.receive_json())["success"]
 
+    # The tank's weekly run can't be set too cool to kill legionella.
+    await ws.send_json({"id": 4, "type": "hearth/save_house", "settings": {"hot_water_weekly_to": 55}})
+    assert not (await ws.receive_json())["success"]
+    await ws.send_json({"id": 5, "type": "hearth/save_house", "settings": {"hot_water_weekly_to": 62, "hot_water_target": 57}})
+    assert (await ws.receive_json())["success"]
+    await hass.async_block_till_done()
+    assert entry.options["hot_water_weekly_to"] == 62
+
     # Removing a room.
-    await ws.send_json({"id": 4, "type": "hearth/remove_room", "room_id": "office"})
+    await ws.send_json({"id": 6, "type": "hearth/remove_room", "room_id": "office"})
     assert (await ws.receive_json())["success"]
     await hass.async_block_till_done()
 

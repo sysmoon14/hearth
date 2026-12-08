@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "hearth"
-VERSION = "1.0.0b15"
+VERSION = "1.0.0b16"
 
 # Zone kinds
 KIND_RADIATOR = "radiator"
@@ -91,6 +91,9 @@ CONF_HW_REHEAT = "hot_water_reheat_below"
 # radiators. The boiler heats both until the tank is back to the reheat
 # temperature.
 CONF_HW_FLOOR = "hot_water_heat_anyway_below"
+# With a tank sensor: a tank kept cooler than this is heated to it once a
+# week, against legionella.
+CONF_HW_HOT_RUN = "hot_water_weekly_to"
 
 DEFAULTS = {
     CONF_HW_READY: ["06:30", "18:00"],
@@ -98,6 +101,7 @@ DEFAULTS = {
     CONF_HW_TARGET: 55.0,
     CONF_HW_REHEAT: 45.0,
     CONF_HW_FLOOR: 40.0,
+    CONF_HW_HOT_RUN: 60.0,
     CONF_BOOST_TEMP: 22.0,
     CONF_BOOST_MINUTES: 60,
     CONF_BOOST_MINUTES_UFH: 120,
@@ -165,6 +169,7 @@ SETTINGS = (
     CONF_OFF_TEMP, CONF_ON_DELAY, CONF_OFF_DELAY, CONF_PREHEAT_MAX, CONF_ZONES, CONF_AWAY_AFTER, CONF_ALERTS,
     CONF_NEAR_MILES, CONF_HOME_BY,
     CONF_HW_SWITCH, CONF_HW_SENSOR, CONF_HW_READY, CONF_HW_MINUTES, CONF_HW_TARGET, CONF_HW_REHEAT, CONF_HW_FLOOR,
+    CONF_HW_HOT_RUN,
 )
 
 # An underfloor room heating takes the heat the tank should get (its cooler
@@ -209,6 +214,11 @@ HW_ECHO_SECONDS = 120
 # A tank sensor that hasn't reported for this long isn't trusted: Hearth
 # goes back to minutes of gas until it reports again.
 HW_SENSOR_STALE_MINUTES = 45
+# How long after the tank was last hot enough to kill legionella its next
+# top-up goes that hot again; and how long after that it's a problem that it
+# hasn't.
+HW_HOT_RUN_DAYS = 7
+HW_HOT_RUN_LATE_DAYS = 7
 
 # After Hearth unloads (a reload, say), how long the call for heat is left as
 # it was for Hearth to come back, before it's turned off.

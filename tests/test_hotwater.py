@@ -53,7 +53,8 @@ async def _setup(hass, calls, **options):
     from homeassistant.setup import async_setup_component
 
     hass.states.async_set(HW, "off")
-    entry = hearth_entry(hass, [OFFICE], hot_water_switch=HW, **options)
+    # Ordinary runs, not the weekly one (test_weekly_run.py).
+    entry = hearth_entry(hass, [OFFICE], hot_water_switch=HW, hot_water_weekly_to=0, **options)
     assert await async_setup_component(hass, "climate", {})
     assert await async_setup_component(hass, "select", {})
     calls.patch_climate()
