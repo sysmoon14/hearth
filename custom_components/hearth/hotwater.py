@@ -12,7 +12,9 @@ When the tank wants heat:
   the radiators are quiet. The cylinder's own thermostat stops the boiler
   when the tank is hot, so minutes it didn't need cost nothing.
 - With a tank sensor, whenever the tank is below its reheat temperature,
-  until it's back at its target.
+  until it's back at its target. And ahead of each "ready by" time: a tank
+  that would cool below its reheat temperature by then is topped up before
+  the rooms start warming up, rather than left to wait behind them.
 
 When it may have it: while no radiator room is asking for heat and no floor
 is heating. A run doesn't start when a room is about to start warming, and a
@@ -69,7 +71,10 @@ from .const import (
     CONF_HW_TARGET,
     FLOOR_WAIT_SECONDS,
     HOUSE_HOLIDAY,
+    HW_AHEAD_BELOW,
+    HW_AHEAD_MINUTES,
     HW_CLEAR_MINUTES,
+    HW_COOLING_PER_HOUR,
     HW_ECHO_SECONDS,
     HW_HELD_WARN_HOURS,
     HW_HOT_RUN_DAYS,
@@ -129,6 +134,20 @@ def due(now: datetime, times: list[time], window: timedelta) -> datetime | None:
 def may_start(quiet: bool, radiators_due: datetime | None, now: datetime, clear: timedelta) -> bool:
     """A run may start while the radiators are quiet and look like staying so."""
     return quiet and (radiators_due is None or radiators_due - now > clear)
+
+
+def top_up_ahead(
+    temp: float, target: float, line: float, now: datetime, ready: datetime, radiators_due: datetime | None
+) -> bool:
+    """Whether to top the tank up now for a "ready by" time: left alone it
+    would be below its top-up line by then, and it's time to start if it's to
+    be done before the rooms want the boiler."""
+    if temp > target - HW_AHEAD_BELOW:
+        return False
+    if temp - HW_COOLING_PER_HOUR * (ready - now).total_seconds() / 3600 >= line:
+        return False
+    done_by = min(ready, radiators_due) if radiators_due is not None else ready
+    return now >= done_by - timedelta(minutes=HW_AHEAD_MINUTES)
 
 
 @dataclass
@@ -234,6 +253,8 @@ class HotWater:
         # since when one has carried on heating regardless.
         self._first = False
         self._floor_since: datetime | None = None
+        # The "ready by" time the tank is being topped up ahead of.
+        self._ahead_for: datetime | None = None
 
     # --- settings --------------------------------------------------------
     @property
@@ -379,6 +400,10 @@ class HotWater:
                 st.reheating = False
             elif temp < self.reheat_below:
                 st.reheating = True
+            elif not st.reheating and ready is not None and top_up_ahead(
+                temp, self.target, self.reheat_below, now, ready, self.hub.radiators_due(now)
+            ):
+                st.reheating, self._ahead_for = True, ready
             if temp < self.heat_anyway_below:
                 st.urgent = True
             elif temp >= self.reheat_below:
@@ -506,9 +531,7 @@ class HotWater:
                 await self._send(False)
                 st.mine = False
                 self.hub.async_save()
-            self.operation = OFF
-            self.status = (f"Off by hand until {_until(st.held_until, now)}" if st.held_until
-                           else f"Off by hand since {_since(st.held_since, now)}")
+            self._say_held(now)
             return
 
         if st.mine:
@@ -558,6 +581,12 @@ class HotWater:
         self.operation = HEATING
         self.status = self._heating_words(temp, ready, quiet)
 
+    def _say_held(self, now: datetime) -> None:
+        st = self.state
+        self.operation = OFF
+        self.status = (f"Off by hand until {_until(st.held_until, now)}" if st.held_until
+                       else f"Off by hand since {_since(st.held_since, now)}")
+
     def _by_hand_words(self, temp: float | None, quiet: bool) -> str:
         words = "On by hand"
         if self.state.boost_until is not None:
@@ -571,7 +600,8 @@ class HotWater:
             if self.state.urgent and not quiet:
                 return f"Too cold to wait: heating to {self.reheat_below:.0f}° alongside the radiators · {temp:.0f}° now"
             what = "Weekly run" if self.hot_run_due(dt_util.utcnow()) else "Heating"
-            return f"{what} to {self.full:.0f}° · {temp:.0f}° now"
+            ahead = f" for {_hhmm(ready)}" if ready is not None and ready == self._ahead_for else ""
+            return f"{what} to {self.full:.0f}°{ahead} · {temp:.0f}° now"
         left = max(0.0, self.minutes - self.state.delivered)
         for_words = f" for {_hhmm(ready)}" if ready else ""
         return f"Heating{for_words} · {round(left)} min to go"
@@ -637,13 +667,19 @@ class HotWater:
         st = self.state
         st.mine, st.held_since, st.held_until = False, None, None
         st.by_hand, st.boost_until = True, dt_util.utcnow() + timedelta(minutes=minutes)
-        await self._send(True)
         self.hub.async_save()
+        self.operation = HEATING
+        self.status = self._by_hand_words(self.tank_temp(), not self.hub.zones_calling())
+        self.hub.show_now()
+        await self._send(True)
 
     async def async_stop(self) -> None:
         """Turn the hot water off, whoever started it, and keep it off until
         the next "ready by" time, or until it's handed back."""
-        self._hold(dt_util.utcnow())
+        now = dt_util.utcnow()
+        self._hold(now)
+        self._say_held(now)
+        self.hub.show_now()
         if self.on():
             await self._send(False)
 

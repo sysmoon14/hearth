@@ -10,10 +10,10 @@
  */
 
 import {
-  VERSION, TICKS, STRIP_STYLE, boostLabel, clamp, deg, esc, heating, houseLock, houseNote, isOff, nowPct, problemOf, reasonOf, statusOf, stripHtml, targetLabel, todayBlocks,
-} from "./hearth-common.js?v=1.0.0b16";
+  VERSION, TICKS, STRIP_STYLE, Press, Taps, boostLabel, clamp, deg, esc, heating, houseLock, houseNote, isOff, nowPct, problemOf, reasonOf, statusOf, stripHtml, targetLabel, todayBlocks,
+} from "./hearth-common.js?v=1.0.0b17";
 // The hot water card comes with this one, so dashboards need nothing more.
-import "./hearth-hot-water-card.js?v=1.0.0b16";
+import "./hearth-hot-water-card.js?v=1.0.0b17";
 
 const MODES = [["auto", "Schedule"], ["heat", "Fixed"], ["off", "Off"]];
 const HOUSE = [["home", "Home"], ["away", "Away"], ["holiday", "Holiday"]];
@@ -35,6 +35,7 @@ const STYLE = `
     padding: 6px 12px; border-radius: 999px; cursor: pointer; min-height: 36px; }
   .seg button.on { background: var(--card-background-color, #fff); color: var(--primary-text-color); font-weight: 500;
     box-shadow: 0 1px 3px rgba(0,0,0,.15); }
+  .seg button.busy { opacity: .6; }
   .seg.wide { display: flex; } .seg.wide button { flex: 1; }
   .room { border-top: 1px solid var(--divider-color); }
   .room:first-of-type, .single .room { border-top: 0; }
@@ -89,6 +90,8 @@ class HearthCard extends HTMLElement {
     this._open = new Set();
     this._pending = {};
     this._sig = "";
+    this._press = new Press(this.shadowRoot, () => this._render());
+    this._taps = new Taps(() => this._refresh());
     this.shadowRoot.addEventListener("click", (ev) => {
       const el = ev.target.closest("[data-action]");
       if (el && !el.disabled) { ev.stopPropagation(); this._act(el); }
@@ -124,8 +127,13 @@ class HearthCard extends HTMLElement {
       + Object.entries(this._pending).map(([k, v]) => k + v.temp).join();
     if (sig !== this._sig) {
       this._sig = sig;
-      this._render();
+      this._refresh();
     }
+  }
+
+  // Redraw, unless somebody's in the middle of a tap: then just after it.
+  _refresh() {
+    if (!this._press.holds()) this._render();
   }
 
   /* --- which entities -------------------------------------------------- */
@@ -157,8 +165,10 @@ class HearthCard extends HTMLElement {
   async _call(domain, service, data) {
     try {
       await this._hass.callService(domain, service, data);
+      return true;
     } catch (err) {
       this.dispatchEvent(new CustomEvent("hass-notification", { detail: { message: err?.message || String(err) }, bubbles: true, composed: true }));
+      return false;
     }
   }
 
@@ -176,7 +186,7 @@ class HearthCard extends HTMLElement {
       setTimeout(() => {
         if (this._pending[id] === step) delete this._pending[id];
         this._sig = "";
-        this._render();
+        this._refresh();
       }, 1500);
     }, 700);
   }
@@ -191,15 +201,15 @@ class HearthCard extends HTMLElement {
         break;
       case "minus": this._nudge(id, -0.5); break;
       case "plus": this._nudge(id, 0.5); break;
-      case "mode": this._call("climate", "set_hvac_mode", { entity_id: id, hvac_mode: value }); break;
-      case "boost": this._call("hearth", "boost", { entity_id: id }); break;
-      case "unboost": this._call("hearth", "cancel_boost", { entity_id: id }); break;
+      case "mode": this._taps.send(`mode ${id}`, value, () => this._call("climate", "set_hvac_mode", { entity_id: id, hvac_mode: value })); break;
+      case "boost": this._taps.send(`boost ${id}`, true, () => this._call("hearth", "boost", { entity_id: id })); break;
+      case "unboost": this._taps.send(`boost ${id}`, false, () => this._call("hearth", "cancel_boost", { entity_id: id })); break;
       case "house": {
         const house = this._hass.states[this._houseEntity()];
-        if (value === house?.state) break;
+        if (value === this._taps.show("house", house?.state).value) break;
         // Holiday drops every room at once: worth a second look.
         if (value === "holiday" && !confirm(`Put the house on Holiday? Every room is kept above ${deg(house?.attributes?.holiday_temp ?? 10)} until you switch back. (Set a day to come back in the Hearth panel.)`)) break;
-        this._call("select", "select_option", { entity_id: this._houseEntity(), option: value });
+        this._taps.send("house", value, () => this._call("select", "select_option", { entity_id: this._houseEntity(), option: value }));
         break;
       }
       case "schedule": this._openEditor(id); break;
@@ -214,7 +224,7 @@ class HearthCard extends HTMLElement {
     const house = this._houseEntity();
     const single = !!this._config.entity;
     const houseRow = !single && this._config.show_house && house && this._hass.states[house]
-      ? `<div class="house"><div class="title">${esc(this._config.title || "Heating")}</div>${this._seg(HOUSE, this._hass.states[house].state, "house", "")}${
+      ? `<div class="house"><div class="title">${esc(this._config.title || "Heating")}</div>${this._seg(HOUSE, this._taps.show("house", this._hass.states[house].state), "house", "")}${
         houseNote(this._hass.states[house]) ? `<div class="back">${esc(houseNote(this._hass.states[house]))}</div>` : ""}</div>`
       : !single && this._config.title ? `<div class="house"><div class="title">${esc(this._config.title)}</div></div>` : "";
     this.shadowRoot.innerHTML = `<style>${STYLE}</style>
@@ -223,9 +233,9 @@ class HearthCard extends HTMLElement {
       </ha-card>`;
   }
 
-  _seg(options, current, action, id, wide = false) {
+  _seg(options, { value, busy }, action, id, wide = false) {
     return `<div class="seg ${wide ? "wide" : ""}" role="group">${options
-      .map(([v, label]) => `<button class="${v === current ? "on" : ""}" aria-pressed="${v === current}" data-action="${action}" data-id="${esc(id)}" data-value="${v}">${label}</button>`)
+      .map(([v, label]) => `<button class="${v === value ? `on ${busy ? "busy" : ""}` : ""}" aria-pressed="${v === value}" data-action="${action}" data-id="${esc(id)}" data-value="${v}">${label}</button>`)
       .join("")}</div>`;
   }
 
@@ -238,14 +248,18 @@ class HearthCard extends HTMLElement {
     const target = pending ?? a.temperature;
     const open = this._open.has(id);
     const icon = a.kind === "underfloor" ? "mdi:heating-coil" : "mdi:radiator";
-    const boosting = a.preset_mode === "boost";
+    const boost = this._taps.show(`boost ${id}`, a.preset_mode === "boost");
+    const mode = this._taps.show(`mode ${id}`, s.state);
+    const sending = pending !== undefined ? `Setting ${deg(pending)}…`
+      : boost.busy ? (boost.value ? "Starting the boost…" : "Stopping the boost…")
+      : mode.busy ? `Switching to ${MODES.find(([v]) => v === mode.value)[1]}…` : "";
     // While it heats, say how long; otherwise, what it's doing and why.
     const problem = problemOf(s);
     const off = isOff(s);
-    const line = pending !== undefined ? `Setting ${deg(pending)}…` : problem || (hot || s.state === "off" ? statusOf(s) : a.reason || statusOf(s));
+    const line = sending || problem || (hot || s.state === "off" ? statusOf(s) : a.reason || statusOf(s));
     const row = `<div class="row" data-action="toggle" data-id="${esc(id)}" role="button" ${this._config.entity ? "" : 'tabindex="0"'} aria-expanded="${open}">
         <div class="icon ${hot ? "heating" : ""} ${s.state === "off" ? "off" : ""}"><ha-icon icon="${hot ? "mdi:fire" : icon}"></ha-icon></div>
-        <div class="names"><div class="name">${esc(a.friendly_name || id)}</div><div class="why ${problem && pending === undefined ? "warn" : hot ? "hot" : ""}">${esc(line)}</div></div>
+        <div class="names"><div class="name">${esc(a.friendly_name || id)}</div><div class="why ${problem && !sending ? "warn" : hot ? "hot" : ""}">${esc(line)}</div></div>
         <div class="temps"><div class="now">${deg(a.current_temperature)}</div><div class="aim">${off ? "off" : `→ ${deg(target)}`}</div></div>
       </div>`;
     if (!open) return `<div class="room">${row}</div>`;
@@ -260,10 +274,12 @@ class HearthCard extends HTMLElement {
           <button class="round" data-action="plus" data-id="${esc(id)}" aria-label="Warmer" ${still}>+</button>
         </div>
         ${lock ? `<div class="lock">${esc(lock)}</div>` : ""}
-        ${this._seg(MODES, s.state, "mode", id, true)}
+        ${this._seg(MODES, mode, "mode", id, true)}
         ${a.schedule ? `<div>${stripHtml(todayBlocks(s), { now: nowPct() })}${TICKS}</div>` : ""}
         <div class="actions">
-          ${boosting
+          ${boost.busy
+            ? `<button class="btn" disabled><ha-icon icon="mdi:fire"></ha-icon>${boost.value ? "Starting…" : "Stopping…"}</button>`
+            : boost.value
             ? `<button class="btn hot" data-action="unboost" data-id="${esc(id)}"><ha-icon icon="mdi:fire-off"></ha-icon>Stop boost</button>`
             : `<button class="btn" data-action="boost" data-id="${esc(id)}" ${house?.state === "holiday" ? "disabled" : ""}><ha-icon icon="mdi:fire"></ha-icon>Boost ${esc(boostLabel(house, s))}</button>`}
           <button class="btn" data-action="schedule" data-id="${esc(id)}"><ha-icon icon="mdi:calendar-clock"></ha-icon>Schedule</button>
@@ -305,7 +321,12 @@ class HearthCard extends HTMLElement {
     this._editor = null;
   }
 
+  connectedCallback() {
+    this._press.watch();
+  }
+
   disconnectedCallback() {
+    this._press.unwatch();
     this._closeEditor();
   }
 }

@@ -515,6 +515,7 @@ class Zone:
         minutes = int(minutes or self.hub.settings[self._boost_setting])
         self.state.boost_until = dt_util.utcnow() + timedelta(minutes=minutes)
         self.state.boost_temp = _clamp(temp) if temp else None
+        self._show()
         await self._start_boost(minutes)
         await self._changed(sync=False)
 
@@ -523,6 +524,7 @@ class Zone:
             return
         self.state.boost_until = None
         self.state.boost_temp = None
+        self._show()
         await self._end_boost()
         await self._changed(sync=False)
 
@@ -530,7 +532,12 @@ class Zone:
         self.hub.async_save()
         if sync:
             await self.async_sync()
+        self.hub.show_now()
         await self.hub.async_evaluate()
+
+    def _show(self) -> None:
+        """Show a change before the hardware has been told about it."""
+        self.hub.show_now()
 
     # How long a boost lasts unless told otherwise.
     _boost_setting = CONF_BOOST_MINUTES
@@ -1000,6 +1007,12 @@ class UnderfloorZone(Zone):
     def _sent(self) -> None:
         self._settle_until = monotonic.monotonic() + STAT_SETTLE
 
+    def _show(self) -> None:
+        # What was asked, not what the stat still says.
+        if not self.state.paused:
+            self._sent()
+        super()._show()
+
     @property
     def _settling(self) -> bool:
         return monotonic.monotonic() < self._settle_until
@@ -1045,8 +1058,8 @@ class UnderfloorZone(Zone):
             await super().async_set_target(temp)
             return
         self.state.boost_temp = _clamp(temp)
+        self._show()
         if not self.state.paused:
-            self._sent()
             await self._hold_boost(now)
         await self._changed(sync=False)
 

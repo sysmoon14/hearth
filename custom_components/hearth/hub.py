@@ -408,20 +408,22 @@ class Hearth:
             if until != self.holiday_until:
                 self.holiday_until = until
                 self.async_save()
+                self.show_now()
                 await self.async_evaluate()
             return
         old, self.house_mode = self.house_mode, mode
         self.holiday_until = until
         self.away_since = dt_util.utcnow() if mode == HOUSE_AWAY else None
         self.near = True
+        # A boost wouldn't show under Holiday, and would still be running on a
+        # stat: it ends here.
+        boosted = [z for z in self.zones.values() if mode == HOUSE_HOLIDAY and z.state.boost_until is not None]
+        for zone in boosted:
+            zone.state.boost_until = zone.state.boost_temp = None
         self.async_save()
-        if mode == HOUSE_HOLIDAY:
-            # A boost wouldn't show under Holiday, and would still be
-            # running on a stat: it ends here.
-            for zone in self.zones.values():
-                if zone.state.boost_until is not None:
-                    zone.state.boost_until = zone.state.boost_temp = None
-                    await zone._end_boost()  # noqa: SLF001
+        self.show_now()
+        for zone in boosted:
+            await zone._end_boost()  # noqa: SLF001
         if self.underfloor_zones:
             if mode == HOUSE_HOLIDAY or old == HOUSE_HOLIDAY:
                 await self._hub_away(mode == HOUSE_HOLIDAY)
@@ -448,14 +450,7 @@ class Hearth:
                 return
             now = dt_util.utcnow()
             self.update_near()
-            # One room going wrong mustn't stop the others, or the boiler
-            # being turned off when nothing wants it.
-            for zone in self.zones.values():
-                try:
-                    zone.update_demand(now)
-                except Exception:  # noqa: BLE001
-                    _LOGGER.exception("%s: couldn't work out whether it wants heat", zone.name)
-                    zone.calling = False
+            self._update_demands(now)
             for zone in self.radiator_zones:
                 try:
                     await zone.async_apply(now)
@@ -472,6 +467,26 @@ class Hearth:
                 self.let_floors_go()
             self._update_issues()
             async_dispatcher_send(self.hass, SIGNAL_UPDATE)
+
+    def _update_demands(self, now: datetime) -> None:
+        # One room going wrong mustn't stop the others, or the boiler being
+        # turned off when nothing wants it.
+        for zone in self.zones.values():
+            try:
+                zone.update_demand(now)
+            except Exception:  # noqa: BLE001
+                _LOGGER.exception("%s: couldn't work out whether it wants heat", zone.name)
+                zone.calling = False
+
+    @callback
+    def show_now(self) -> None:
+        """Show a change somebody just made. The valves, the boiler and the
+        neoHub can take seconds to answer, and a tap mustn't look lost
+        meanwhile; async_evaluate shows it all again once they have."""
+        if self.stopped:
+            return
+        self._update_demands(dt_util.utcnow())
+        async_dispatcher_send(self.hass, SIGNAL_UPDATE)
 
     def _update_issues(self) -> None:
         """Raise a repair for each problem that has lasted, and clear it when

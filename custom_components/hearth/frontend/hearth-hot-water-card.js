@@ -8,7 +8,7 @@
  *   entity: water_heater.x    # optional: found by itself
  */
 
-import { VERSION, deg, esc, hotWaterNote } from "./hearth-common.js?v=1.0.0b16";
+import { VERSION, Press, TANK_BUSY, Taps, deg, esc, hotWaterNote, tankAsked } from "./hearth-common.js?v=1.0.0b17";
 
 const STYLE = `
   :host { display: block; }
@@ -41,6 +41,7 @@ const STYLE = `
     justify-content: center; gap: 6px; min-height: 44px; }
   .btn.solid { background: var(--primary-color); border-color: var(--primary-color); color: var(--text-primary-color, #fff); }
   .btn.hot { border-color: var(--state-climate-heat-color, #ff8100); color: var(--state-climate-heat-color, #ff8100); }
+  .btn:disabled { opacity: .45; cursor: default; }
   .empty { padding: 16px; color: var(--secondary-text-color); }
   ha-icon { --mdc-icon-size: 22px; }
   .btn ha-icon { --mdc-icon-size: 18px; }
@@ -54,6 +55,8 @@ class HearthHotWaterCard extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this._sig = "";
+    this._press = new Press(this.shadowRoot, () => this._render());
+    this._taps = new Taps(() => this._refresh());
     this.shadowRoot.addEventListener("click", (ev) => {
       const el = ev.target.closest("[data-action]");
       if (el && !el.disabled) { ev.stopPropagation(); this._act(el.dataset.action); }
@@ -80,8 +83,21 @@ class HearthHotWaterCard extends HTMLElement {
     const sig = s ? s.last_updated : "none";
     if (sig !== this._sig) {
       this._sig = sig;
-      this._render();
+      this._refresh();
     }
+  }
+
+  // Redraw, unless somebody's in the middle of a tap: then just after it.
+  _refresh() {
+    if (!this._press.holds()) this._render();
+  }
+
+  connectedCallback() {
+    this._press.watch();
+  }
+
+  disconnectedCallback() {
+    this._press.unwatch();
   }
 
   _entity() {
@@ -90,13 +106,19 @@ class HearthHotWaterCard extends HTMLElement {
     return Object.keys(reg).find((id) => reg[id].platform === "hearth" && id.startsWith("water_heater."));
   }
 
-  async _act(action) {
+  _act(action) {
     const service = { boost: "boost_hot_water", stop: "stop_hot_water", resume: "resume_hot_water" }[action];
     if (!service) return;
+    this._taps.send("tank", action, () => this._call(service, action === "boost" ? { minutes: Number(this._config.boost_minutes) || 60 } : {}));
+  }
+
+  async _call(service, data) {
     try {
-      await this._hass.callService("hearth", service, action === "boost" ? { minutes: Number(this._config.boost_minutes) || 60 } : {});
+      await this._hass.callService("hearth", service, data);
+      return true;
     } catch (err) {
       this.dispatchEvent(new CustomEvent("hass-notification", { detail: { message: err?.message || String(err) }, bubbles: true, composed: true }));
+      return false;
     }
   }
 
@@ -120,9 +142,12 @@ class HearthHotWaterCard extends HTMLElement {
         <div class="names"><div class="name">${title}</div><div class="why ${hot ? "hot" : ""}">${esc(a.status || s.state)}</div></div>
         ${temp != null || aim ? `<div class="temps">${temp != null ? `<div class="now">${deg(temp)}</div>` : ""}<div class="aim">${esc(aim)}</div></div>` : ""}
       </div>`;
-    const buttons = a.off_by_hand_since
+    const asked = this._taps.show("tank", tankAsked(a));
+    const buttons = asked.busy
+      ? `<button class="btn" disabled>${TANK_BUSY[asked.value]}</button>`
+      : a.off_by_hand_since
       ? `<button class="btn solid" data-action="resume"><ha-icon icon="mdi:autorenew"></ha-icon>Let Hearth decide</button>${this._boostBtn()}`
-      : a.heating
+      : a.heating || a.on_by_hand
         ? `<button class="btn hot" data-action="stop"><ha-icon icon="mdi:water-boiler-off"></ha-icon>Turn off</button>`
         : `<button class="btn" data-action="stop"><ha-icon icon="mdi:water-boiler-off"></ha-icon>Keep off</button>${this._boostBtn()}`;
     this.shadowRoot.innerHTML = `<style>${STYLE}</style>
