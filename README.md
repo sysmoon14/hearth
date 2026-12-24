@@ -109,13 +109,14 @@ The hot water and an underfloor room never heat together: a floor sends back coo
 When the tank wants heat depends on whether it has a sensor:
 
 - **No tank sensor.** Give the times you want hot water ready by (06:30 and 18:00 to start with). From six hours before each, the tank is owed so many minutes of gas and takes them whenever the radiators are quiet. The cylinder's own thermostat stops the boiler when the tank is hot.
-- **A tank sensor.** A temperature probe on the cylinder. Hearth goes by these temperatures, at any time of day:
+- **A tank sensor.** A temperature probe on the cylinder. Hearth goes by these temperatures, at any time of day, and has the tank hot for the times you need it:
   - **Full** (55° to start with): Hearth stops heating here. Keep the cylinder's own thermostat a few degrees higher, as the backstop.
   - **Top up** (45°): below this, the tank is heated back to full, in the gaps the radiators leave.
+  - **Have a hot tank by** (06:30 and 18:00): a tank that would cool below the top-up line by one of these times is topped up ahead of it ("Heating to 57° for 18:00 · 52° now"). It starts an hour and a half before the first radiator room starts warming up, or before the time itself if no room is due sooner, so it isn't left waiting behind the rooms. It still gives way to a room that asks. Hearth reckons on the tank losing 1.25° an hour.
   - **Too cold to wait** (40°): below this, the hot water doesn't wait. The radiators share the boiler with the tank, and underfloor rooms pause, until the tank is back to the top-up line; the rest waits for a gap. This stops a long cold spell, with the radiators on all evening, from leaving nobody a hot shower.
   - **Once a week** (60°): a tank kept cooler than this is heated to it every week, against legionella. A week after the tank was last that hot, its next top-up carries on up to 60° ("Weekly run to 60° · 52° now"). If it hasn't got there a week later, it's a problem. If full is 60° or more, every run does the job.
 
-  If the sensor stops reporting, Hearth goes back to the clock (the times and minutes above) until it reports again. Those settings sit in a folded "If the tank sensor stops working" section on the House tab.
+  If the sensor stops reporting, Hearth goes back to the clock (minutes of gas before each of those times) until it reports again. How many minutes is in a folded "If the tank sensor stops working" section on the House tab.
 
 **By hand.** The switch is yours as well as Hearth's.
 - **Turned on by hand** (the switch, or `hearth.boost_hot_water`, the Boost button): it runs whatever the radiators are doing, until the tank reaches full. Without a tank sensor it runs for the "heat it for up to" minutes instead (a boost for its own minutes, stopping sooner if the tank is full). Then Hearth carries on as normal.

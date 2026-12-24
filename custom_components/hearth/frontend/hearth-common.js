@@ -2,7 +2,7 @@
 // edits the same way wherever it's shown: the words for what a room is doing,
 // the colours for temperatures, a day's blocks, and the schedule editor.
 
-export const VERSION = "1.0.0b16";
+export const VERSION = "1.0.0b17";
 export const MAX_CHANGES = 6;
 export const DAYS = [["weekdays", "Weekdays · Mon–Fri"], ["weekends", "Weekends · Sat–Sun"]];
 
@@ -75,6 +75,68 @@ export const STRIP_STYLE = `
 .block .span{font-size:11px;font-weight:400;opacity:.8}
 .ticks{display:flex;justify-content:space-between;font-size:12px;color:var(--secondary-text-color)}
 `;
+
+// --- taps ---------------------------------------------------------------------
+// A tap shows as soon as it's made, not when Home Assistant has answered.
+export class Taps {
+  constructor(redraw) {
+    this._redraw = redraw;
+    this._held = new Map();
+  }
+
+  // What to show for `key`: what was tapped, until Home Assistant says the same.
+  show(key, actual) {
+    if (this._held.get(key)?.value === actual) this._held.delete(key);
+    const tap = this._held.get(key);
+    return tap ? { value: tap.value, busy: true } : { value: actual, busy: false };
+  }
+
+  // `call` does it, and says whether it worked. If it didn't, or nothing came
+  // of it, what Home Assistant says is shown again.
+  async send(key, value, call) {
+    const tap = { value };
+    this._held.set(key, tap);
+    this._redraw();
+    const drop = () => {
+      if (this._held.get(key) !== tap) return;
+      this._held.delete(key);
+      this._redraw();
+    };
+    if (await call()) setTimeout(drop, 1500);
+    else drop();
+  }
+}
+
+// Rebuilding a card under a finger or mouse loses the tap, so redraws wait
+// until it lifts (the click comes just after).
+export class Press {
+  constructor(root, redraw) {
+    this._down = this._late = false;
+    root.addEventListener("pointerdown", () => { this._down = true; });
+    this._lifted = () => setTimeout(() => {
+      this._down = false;
+      if (this._late) { this._late = false; redraw(); }
+    }, 50);
+  }
+
+  // Whether a redraw has to wait. If it does, it's done when the finger lifts.
+  holds() {
+    this._late = this._late || this._down;
+    return this._down;
+  }
+
+  // Listen on the window only while the card is on the page.
+  watch() {
+    window.addEventListener("pointerup", this._lifted);
+    window.addEventListener("pointercancel", this._lifted);
+  }
+
+  unwatch() {
+    window.removeEventListener("pointerup", this._lifted);
+    window.removeEventListener("pointercancel", this._lifted);
+    this._down = this._late = false;
+  }
+}
 
 // --- what a room is doing ---------------------------------------------------
 export const heating = (stateObj) => ["heating", "preheating"].includes(stateObj?.attributes?.hvac_action);
@@ -354,6 +416,11 @@ class HearthScheduleEditor extends HTMLElement {
 
 if (!customElements.get("hearth-schedule-editor")) customElements.define("hearth-schedule-editor", HearthScheduleEditor);
 
+// Which of the hot water's buttons is in force, and what each says while it's
+// on its way.
+export const tankAsked = (a) => (a?.off_by_hand_since ? "stop" : a?.on_by_hand ? "boost" : "resume");
+export const TANK_BUSY = { boost: "Starting…", stop: "Turning off…", resume: "Handing back…" };
+
 // What the hot water is up to, in a line under its status: by hand, or how
 // Hearth heats it.
 export function hotWaterNote(a) {
@@ -363,6 +430,7 @@ export function hotWaterNote(a) {
   if (a?.on_by_hand) return a.by === "temperature"
     ? "Turned on by hand: it stops when the tank is full, then Hearth carries on"
     : "Turned on by hand: it stops after its time, then Hearth carries on";
-  const how = a?.by === "temperature" ? "Heated by the tank's temperature" : `Ready by ${(a?.ready_by || []).join(" and ") || "no times set"}`;
+  const times = (a?.ready_by || []).join(" and ");
+  const how = a?.by === "temperature" ? `Heated by the tank's temperature${times ? `, ready for ${times}` : ""}` : `Ready by ${times || "no times set"}`;
   return `${how}, when the rooms don't need the boiler`;
 }

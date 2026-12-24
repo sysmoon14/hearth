@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.0b17
+
+**Hot water ready for the evening**
+- With a tank sensor, the "ready by" times now count. A tank that would cool below the top-up line by one of them is topped up before the rooms start warming up, not left to wait behind them: "Heating to 57° for 18:00 · 52° now". Before, it could wait all afternoon behind a room's long warm-up, and be coolest just when it was needed. This goes for every "ready by" time, so the tank may be topped up before 06:30 too.
+- "Have a hot tank by" has moved out of the "If the tank sensor stops working" section on the House tab.
+
+**Buttons answer straight away**
+- Modes, Boost, Home/Away/Holiday and the hot water buttons show the tap at once, on the cards and in the panel, and go back if it didn't work.
+- Hearth shows a change as soon as it's made, not once the valves, the boiler and the neoHub have all answered.
+- The cards no longer redraw under a finger, which could lose the tap. (The panel already didn't.)
+- After a boost on an underfloor room is ended, it shows its schedule's temperature straight away, not "Changed on the thermostat" until the stat catches up.
+
 ## 1.0.0b16
 
 **A cooler tank, and 60° once a week**

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "hearth"
-VERSION = "1.0.0b16"
+VERSION = "1.0.0b17"
 
 # Zone kinds
 KIND_RADIATOR = "radiator"
@@ -193,6 +193,14 @@ BATTERY_SILENT_HOURS = 72
 # How long before a "ready by" time the hot water may start, so it can find a
 # gap between the radiators' warm-ups.
 HW_WINDOW_HOURS = 6
+# With a tank sensor, how the tank is topped up ahead of a "ready by" time.
+# It loses about this many degrees an hour standing (measured: 1.1 to 1.4)...
+HW_COOLING_PER_HOUR = 1.25
+# ...and a top-up takes up to this long, so it starts this long before the
+# rooms start warming up, or before the time itself.
+HW_AHEAD_MINUTES = 90
+# A tank within this many degrees of full isn't worth starting the boiler for.
+HW_AHEAD_BELOW = 2.0
 # The hot water doesn't start when a radiator room is due to start warming
 # within this long: the run would be cut off almost at once.
 HW_CLEAR_MINUTES = 20

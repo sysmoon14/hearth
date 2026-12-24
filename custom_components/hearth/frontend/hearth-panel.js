@@ -5,8 +5,8 @@
 // Hearth's own actions and entities, the same ones the cards use.
 
 import {
-  VERSION, TICKS, boostLabel, clamp, copy, deg, esc, heating, hotWaterNote, houseLock, houseNote, isOff, mins, nowPct, num, preheating, problemOf, reasonOf, statusOf, stripHtml, targetLabel, todayBlocks,
-} from "./hearth-common.js?v=1.0.0b16";
+  VERSION, TANK_BUSY, TICKS, Taps, boostLabel, clamp, copy, deg, esc, heating, hotWaterNote, houseLock, houseNote, isOff, mins, nowPct, num, preheating, problemOf, reasonOf, statusOf, stripHtml, tankAsked, targetLabel, todayBlocks,
+} from "./hearth-common.js?v=1.0.0b17";
 
 const HOUSE = [["home", "Home"], ["away", "Away"], ["holiday", "Holiday"]];
 const MODES = [["auto", "Schedule"], ["heat", "Fixed"], ["off", "Off"]];
@@ -37,6 +37,7 @@ class HearthPanel extends HTMLElement {
     this._pickers = !!customElements.get("ha-entity-picker");
     const root = this.shadowRoot;
     this._steps = {}; // − / + taps not yet sent, by room id
+    this._taps = new Taps(() => this._refresh()); // every other button's
     this._pressing = false;
     // Rebuilding the page under a finger or mouse loses the tap, so hold
     // updates until it lifts (the click comes just after).
@@ -79,8 +80,13 @@ class HearthPanel extends HTMLElement {
     const sig = this._watched().map((id) => hass.states[id]?.last_updated).join("|");
     if (sig === this._sig) return;
     this._sig = sig;
-    if (this._typing() || this._dialog || this._holiday || this._pressing) { this._pending = true; return; }
-    this._render();
+    this._refresh();
+  }
+
+  // Redraw, unless that would get in the way of what somebody's doing: then after.
+  _refresh() {
+    if (this._typing() || this._dialog || this._holiday || this._pressing) this._pending = true;
+    else this._render();
   }
 
   set narrow(value) {
@@ -153,9 +159,11 @@ class HearthPanel extends HTMLElement {
   async _call(domain, service, data) {
     try {
       await this._hass.callService(domain, service, data);
+      return true;
     } catch (err) {
       this._say(err?.message || String(err));
       this._render();
+      return false;
     }
   }
 
@@ -205,22 +213,22 @@ class HearthPanel extends HTMLElement {
       const room = this._roomById(this._room);
       if (room) {
         const st = this._state(room.entity_id);
-        const boosting = st?.attributes?.preset_mode === "boost";
+        const { value: boosting, busy } = this._taps.show(`boost ${room.id}`, st?.attributes?.preset_mode === "boost");
         return `<header class="bar">${menu}
           <button class="icon" data-act="back" aria-label="Back to rooms"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 5l-7 7 7 7"/></svg></button>
           <h1>${esc(room.name)}</h1>${this._heating(room) ? `<span class="chip heat">${preheating(st) ? "Warming up early" : "Heating"}</span>` : ""}
           <span class="grow"></span>
-          <button class="btn" data-act="boost" data-id="${esc(room.id)}" ${!boosting && this._state(this._info.house_mode)?.state === "holiday" ? "disabled" : ""}>${boosting ? "End boost" : `Boost ${esc(boostLabel(this._state(this._info.house_mode), st))}`}</button>
+          <button class="btn" data-act="boost" data-id="${esc(room.id)}" ${busy || (!boosting && this._state(this._info.house_mode)?.state === "holiday") ? "disabled" : ""}>${busy ? (boosting ? "Starting…" : "Ending…") : boosting ? "End boost" : `Boost ${esc(boostLabel(this._state(this._info.house_mode), st))}`}</button>
         </header>`;
       }
     }
-    const mode = this._state(this._info.house_mode)?.state;
+    const mode = this._taps.show("house", this._state(this._info.house_mode)?.state);
     const tabs = [["rooms", "Rooms"], ["history", "History"], ["schedules", "Schedules"], ...(this._admin() ? [["house", "House"]] : [])];
     return `<header class="bar">${menu}
         <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="var(--hp-heat)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICON_FLAME}"/></svg>
         <h1>Heating</h1>${houseNote(this._state(this._info.house_mode)) ? `<span class="chip grey">${esc(houseNote(this._state(this._info.house_mode)))}</span>` : ""}<span class="grow"></span>
         ${this._info.house_mode ? `<div class="seg" role="group" aria-label="House mode">${HOUSE.map(([k, label]) =>
-          `<button data-act="house" data-mode="${k}" aria-pressed="${mode === k}" class="${mode === k ? "on" : ""}">${label}</button>`).join("")}</div>` : ""}
+          `<button data-act="house" data-mode="${k}" aria-pressed="${mode.value === k}" class="${mode.value === k ? `on ${mode.busy ? "busy" : ""}` : ""}">${label}</button>`).join("")}</div>` : ""}
       </header>
       <nav class="tabs" aria-label="Hearth sections">${tabs.map(([k, label]) =>
         `<button data-act="tab" data-tab="${k}" class="${this._tab === k ? "on" : ""}" ${this._tab === k ? 'aria-current="page"' : ""}>${label}</button>`).join("")}</nav>`;
@@ -276,15 +284,17 @@ class HearthPanel extends HTMLElement {
     if (tank) {
       const a = tank.attributes || {};
       const chip = { heating: ["heat", "Heating"], waiting: ["blue", "Waiting"], idle: ["ok", "Idle"], off: ["grey", "Off"] }[tank.state] || ["warn", "Unavailable"];
+      const asked = this._taps.show("tank", tankAsked(a));
       const temp = a.current_temperature != null ? ` · ${deg(a.current_temperature)}` : "";
       cards.push(`<div class="card status-card ${tank.state === "heating" ? "hot" : ""}">
         <div class="row between"><span class="caps">Hot water${temp}</span><span class="chip ${chip[0]}">${chip[1]}</span></div>
         <div class="big">${esc(a.status || "")}</div>
         ${a.problem ? `<div class="small" style="color:var(--hp-warn)">${esc(a.problem)}</div>` : ""}
         <div class="row between flexwrap"><span class="muted small">${esc(hotWaterNote(a))}</span>
-          <span class="row">${a.off_by_hand_since
+          <span class="row">${asked.busy ? `<button class="btn" disabled>${TANK_BUSY[asked.value]}</button>`
+            : a.off_by_hand_since
             ? `<button class="btn solid" data-act="hw-resume">Let Hearth decide</button><button class="btn" data-act="hw-boost">Boost 1 h</button>`
-            : a.heating ? `<button class="btn" data-act="hw-stop">Turn off</button>`
+            : a.heating || a.on_by_hand ? `<button class="btn" data-act="hw-stop">Turn off</button>`
             : `<button class="btn" data-act="hw-stop">Keep off</button><button class="btn" data-act="hw-boost">Boost 1 h</button>`}</span></div></div>`);
     }
     if (ufh.length) {
@@ -336,6 +346,7 @@ class HearthPanel extends HTMLElement {
         <span class="${online(id) ? "good" : "bad"}">${online(id) ? "Online" : "Offline"}</span></div>`;
     }).join("");
     const sensor = room.sensor ? this._state(room.sensor) : null;
+    const mode = this._taps.show(`mode ${room.id}`, st?.state);
     const lock = isOff(st) ? "" : houseLock(this._state(this._info.house_mode), st);
     const still = isOff(st) || lock ? "disabled" : "";
     return `<div class="wrap split">
@@ -355,7 +366,7 @@ class HearthPanel extends HTMLElement {
               <button class="round" data-act="step" data-id="${esc(room.id)}" data-step="0.5" aria-label="Warmer" ${still}>+</button>
             </div>
             <div class="seg" role="group" aria-label="Mode">${MODES.map(([k, label]) =>
-              `<button data-act="mode" data-id="${esc(room.id)}" data-mode="${k}" class="${st?.state === k ? "on" : ""}" aria-pressed="${st?.state === k}">${label}</button>`).join("")}</div>
+              `<button data-act="mode" data-id="${esc(room.id)}" data-mode="${k}" class="${mode.value === k ? `on ${mode.busy ? "busy" : ""}` : ""}" aria-pressed="${mode.value === k}">${label}</button>`).join("")}</div>
             ${lock ? `<span class="muted small">${esc(lock)}</span>` : ""}
           </div>
         </section>
@@ -791,12 +802,15 @@ class HearthPanel extends HTMLElement {
               ${tempRow("hot_water_reheat_below", "<b>Top up</b>: start heating below", "Hearth heats the tank back up to full, but only while no radiator or floor is heating, so the rooms keep their heat", 30, 60).replace('class="kv"', 'class="kv rung top"')}
               ${tempRow("hot_water_heat_anyway_below", "<b>Too cold to wait</b>: heat at once below", `Hearth stops waiting: the radiators share the boiler with the tank, and underfloor rooms pause, until the tank is back to ${deg(h.hot_water_reheat_below)}. Then the rest waits for a gap`, 25, 55).replace('class="kv"', 'class="kv rung cold"')}
             </div>
+            <div class="caps step">When you need it</div>
+            ${this._readyRow(h, `like morning showers and evening baths. Up to four, like 06:30, 18:00. If the tank would cool below ${deg(h.hot_water_reheat_below)} by then, Hearth tops it up before the rooms start warming up, so it isn't left waiting behind them`)}
             <details class="fold" ${this._folds?.hw ? "open" : ""}><summary data-fold="hw">If the tank sensor stops working</summary>
-              <div class="sub">Hearth goes by the clock instead until the sensor reports again (it says so on the Rooms tab). Nothing here is used while the sensor works.</div>
-              ${this._clockRows(h, secRow)}
+              <div class="sub">Hearth heats the tank for a time before each of the times above instead, until the sensor reports again (it says so on the Rooms tab). This isn't used while the sensor works.</div>
+              ${this._minutesRow(h, secRow)}
             </details>` : `
             <div class="caps step">When to heat it</div>
-            ${this._clockRows(h, secRow)}`}
+            ${this._readyRow(h, "like morning showers and evening baths. Up to four, like 06:30, 18:00. Hearth heats the tank in a gap in the six hours before each")}
+            ${this._minutesRow(h, secRow)}`}
             <div class="kv"><span>By hand<span class="sub">The switch is yours too. Turn it on and the tank heats ${h.hot_water_sensor ? "to full" : `for up to ${Number(h.hot_water_minutes)} minutes`} whatever the radiators are doing, with the underfloor paused, then Hearth carries on. Turn it off and it stays off until the next ready-by time, when Hearth takes it back, or until you press Let Hearth decide on the Rooms tab. If that means the tank won't be hot in time, Hearth says so straight away. The Nest restarting doesn't count as turning it off.</span></span></div>
             <div class="kv"><span>If Hearth or Home Assistant stops<span class="sub">The hot water goes off within ten minutes. To heat it without Hearth, use the boost on the thermostat, or turn the thermostat's own hot water schedule back on: Hearth never changes it.</span></span></div>` : ""}
           </div>
@@ -881,24 +895,33 @@ class HearthPanel extends HTMLElement {
     return `Kills any legionella. A week after the tank was last this hot, its next top-up doesn't stop at full.${next}`;
   }
 
+  // The "ready by" times in words: "06:30 and 18:00", or "" with none.
+  _times(h) {
+    const times = h.hot_water_ready_by || [];
+    return times.length > 1 ? `${times.slice(0, -1).join(", ")} and ${times[times.length - 1]}` : times[0] || "";
+  }
+
   // What the hot water settings add up to, in plain words.
   _hotWaterPlan(h) {
     if (!h.hot_water_switch) return "Hearth isn't heating the hot water. Choose the thermostat's Call for hot water switch below and it will, fitting it around the radiators.";
     if (h.hot_water_sensor) {
       const floor = Math.min(Number(h.hot_water_heat_anyway_below ?? 40), Number(h.hot_water_reheat_below) - 1);
-      return `Hearth keeps the tank between ${deg(h.hot_water_reheat_below)} and ${deg(h.hot_water_target)}, heating it in the gaps when no radiator or floor is heating.${Number(h.hot_water_weekly_to) > Number(h.hot_water_target) ? ` Once a week it goes up to ${deg(h.hot_water_weekly_to)}, against legionella.` : ""} If it ever falls below ${deg(floor)}, it doesn't wait: the radiators share the boiler with it, and the underfloor pauses. Turned on by hand, it heats to ${deg(h.hot_water_target)} and Hearth carries on; turned off by hand, it stays off until the next ready-by time, or until you hand it back.`;
+      const by = this._times(h);
+      return `Hearth keeps the tank between ${deg(h.hot_water_reheat_below)} and ${deg(h.hot_water_target)}, heating it in the gaps when no radiator or floor is heating.${by ? ` It's topped up ahead of ${by} if it needs it, before the rooms start warming up.` : ""}${Number(h.hot_water_weekly_to) > Number(h.hot_water_target) ? ` Once a week it goes up to ${deg(h.hot_water_weekly_to)}, against legionella.` : ""} If it ever falls below ${deg(floor)}, it doesn't wait: the radiators share the boiler with it, and the underfloor pauses. Turned on by hand, it heats to ${deg(h.hot_water_target)} and Hearth carries on; turned off by hand, it stays off until the next ready-by time, or until you hand it back.`;
     }
-    const times = h.hot_water_ready_by || [];
-    if (!times.length) return "No times are set, so Hearth won't heat the tank.";
-    const list = times.length > 1 ? `${times.slice(0, -1).join(", ")} and ${times[times.length - 1]}` : times[0];
+    const list = this._times(h);
+    if (!list) return "No times are set, so Hearth won't heat the tank.";
     return `Hearth heats the tank for up to ${Number(h.hot_water_minutes)} minutes before ${list}, in a gap when no radiator or floor is heating. Turned off by hand, it stays off until the next ready-by time, or until you hand it back.`;
   }
 
-  // The clock settings: the plan without a tank sensor, the fallback with one.
-  _clockRows(h, secRow) {
-    return `<div class="kv"><label for="h-hot_water_ready_by">Have a hot tank by<span class="sub">The times you need hot water, like morning showers and evening baths. Up to four, like 06:30, 18:00. Hearth heats the tank in a gap in the six hours before each</span></label>
-              <span class="unit"><input id="h-hot_water_ready_by" type="text" inputmode="numeric" value="${esc((h.hot_water_ready_by || []).join(", "))}" data-house-times="hot_water_ready_by"></span></div>
-            ${secRow("hot_water_minutes", "Heat it for up to", "Before each of those times. An hour heats most tanks from cold, and the tank's own thermostat stops the boiler early if it's already hot, so a long time here doesn't waste gas", 15, 180, "min", 1)}`;
+  _readyRow(h, how) {
+    return `<div class="kv"><label for="h-hot_water_ready_by">Have a hot tank by<span class="sub">The times you need hot water, ${how}</span></label>
+              <span class="unit"><input id="h-hot_water_ready_by" type="text" inputmode="numeric" value="${esc((h.hot_water_ready_by || []).join(", "))}" data-house-times="hot_water_ready_by"></span></div>`;
+  }
+
+  // The clock: the plan without a tank sensor, the fallback with one.
+  _minutesRow(h, secRow) {
+    return `${secRow("hot_water_minutes", "Heat it for up to", "Before each of those times. An hour heats most tanks from cold, and the tank's own thermostat stops the boiler early if it's already hot, so a long time here doesn't waste gas", 15, 180, "min", 1)}`;
   }
 
   _entityField(key, domain, label, value, deviceClass = "") {
@@ -1102,26 +1125,28 @@ class HearthPanel extends HTMLElement {
       case "back": this._room = null; this._render(); return;
       case "room": this._room = id; this._render(); return;
       case "house": {
-        const now = this._state(this._info.house_mode)?.state;
+        const now = this._taps.show("house", this._state(this._info.house_mode)?.state).value;
         if (el.dataset.mode === now && now !== "holiday") return;
         // Holiday drops every room at once, and can end by itself: ask first.
         if (el.dataset.mode === "holiday") { this._holiday = { until: "" }; this._render(); return; }
-        this._call("select", "select_option", { entity_id: this._info.house_mode, option: el.dataset.mode });
+        this._taps.send("house", el.dataset.mode, () => this._call("select", "select_option", { entity_id: this._info.house_mode, option: el.dataset.mode }));
         return;
       }
       case "hol-close": this._holiday = null; this._render(); return;
       case "hol-start": {
         const until = this._holiday.until;
         this._holiday = null;
-        this._call("hearth", "set_holiday", until ? { until: `${until.replace("T", " ")}:00` } : {});
+        this._taps.send("house", "holiday", () => this._call("hearth", "set_holiday", until ? { until: `${until.replace("T", " ")}:00` } : {}));
         this._render();
         return;
       }
-      case "mode": this._call("climate", "set_hvac_mode", { entity_id: room.entity_id, hvac_mode: el.dataset.mode }); return;
+      case "mode":
+        this._taps.send(`mode ${id}`, el.dataset.mode, () => this._call("climate", "set_hvac_mode", { entity_id: room.entity_id, hvac_mode: el.dataset.mode }));
+        return;
       case "step": this._step(room, Number(el.dataset.step)); return;
       case "boost": {
         const boosting = this._attr(room.entity_id, "preset_mode") === "boost";
-        this._call("hearth", boosting ? "cancel_boost" : "boost", { entity_id: room.entity_id });
+        this._taps.send(`boost ${id}`, !boosting, () => this._call("hearth", boosting ? "cancel_boost" : "boost", { entity_id: room.entity_id }));
         return;
       }
       case "edit-schedule":
@@ -1134,9 +1159,9 @@ class HearthPanel extends HTMLElement {
       case "edit": this._openDialog(room); return;
       case "add": this._openDialog(null); return;
       case "remove": this._removeRoom(room); return;
-      case "hw-boost": this._call("hearth", "boost_hot_water", { minutes: 60 }); return;
-      case "hw-stop": this._call("hearth", "stop_hot_water", {}); return;
-      case "hw-resume": this._call("hearth", "resume_hot_water", {}); return;
+      case "hw-boost": this._taps.send("tank", "boost", () => this._call("hearth", "boost_hot_water", { minutes: 60 })); return;
+      case "hw-stop": this._taps.send("tank", "stop", () => this._call("hearth", "stop_hot_water", {})); return;
+      case "hw-resume": this._taps.send("tank", "resume", () => this._call("hearth", "resume_hot_water", {})); return;
       case "house-save": this._saveHouse(); return;
       case "house-discard": this._house = null; this._render(); return;
       case "hist-range": this._histRange = Number(el.dataset.hours); this._render(); return;
@@ -1321,6 +1346,7 @@ p{margin:0;line-height:1.45}
 .seg{display:inline-flex;padding:3px;gap:2px;border:1px solid var(--hp-line);border-radius:20px;flex-wrap:wrap}
 .seg button{min-height:34px;padding:0 16px;border:0;border-radius:17px;background:transparent;color:var(--secondary-text-color);font:inherit;font-size:14px;cursor:pointer}
 .seg button.on{background:color-mix(in srgb,var(--primary-color) 20%,transparent);color:var(--primary-color);font-weight:500}
+.seg button.busy{opacity:.6}
 .pills{display:flex;gap:8px;flex-wrap:wrap}
 .pill{flex:none;min-height:40px;padding:0 18px;border-radius:22px;border:1px solid var(--hp-line);background:var(--hp-card);color:var(--primary-text-color);font:inherit;font-size:14px;cursor:pointer}
 .pill.on{border-color:var(--primary-color);background:color-mix(in srgb,var(--primary-color) 16%,transparent);color:var(--primary-color);font-weight:500}
